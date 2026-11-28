@@ -355,8 +355,8 @@ class ShadowRunner:
                             except Exception:
                                 record["outcome"] = "provider_error"
                 record["estimated_cost_usd"] = total_cost(call["estimated_cost_usd"] for call in record["calls"])
-                from .review import reviews
-                record["reviews"] = reviews(record)
+                from .review import reviews, unverified_call_reviews
+                record["reviews"] = reviews(record) + unverified_call_reviews(record)
                 from .digest import drafts
                 record["digest_drafts"] = drafts(record, digest_languages)
                 record["latency_ms"] = round((time.monotonic() - start) * 1000)

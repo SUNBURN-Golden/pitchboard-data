@@ -107,3 +107,46 @@ def reviews(record):
         row["review_id"] = digest(dumps([record["attempt_id"], predicate, reasons, record["schema"]]))
         result.append(clean(row))
     return result
+
+
+# Rejection reasons whose quote is still verbatim source text (the evidence check, not the copy, failed).
+_VERBATIM_REJECTIONS = {"unsupported_status", "cross_segment_quote"}
+
+
+def unverified_call_reviews(record):
+    """Second opinion on rules calls the model rejected but could not lexically ground.
+
+    The validator drops a not_call/closed verdict whose quote still carries call cues (e.g. a lecture
+    "참여자 모집" headline). Those verdicts are the main signal for false rules calls, so they are queued
+    for a human look with llm_verified=False. They are never accepted fields, never scored, never promoted.
+    """
+    if record.get("outcome") != "ok" or (record.get("fields") or {}).get("open_call") is not None:
+        return []
+    cand = (record.get("rejected_candidates") or {}).get("open_call")
+    rules = record.get("baseline")
+    if not isinstance(cand, dict) or cand.get("reason") not in _VERBATIM_REJECTIONS or not isinstance(rules, dict):
+        return []
+    value, quote = cand.get("value"), cand.get("quote")
+    if not isinstance(value, dict) or not isinstance(quote, str) or not quote.strip():
+        return []
+    status = value.get("status")
+    if not ((status == "not_call" and value.get("is_real_call") is False and (rules.get("real_call") is True or rules.get("current_open") is True))
+            or (status in ("closed", "cancelled") and value.get("is_real_call") is True and rules.get("current_open") is True)):
+        return []
+    reasons = ["call_disagreement_unverified"]
+    if record.get("source_changed"):
+        reasons.append("source_changed")
+    exts = [e for e in rules.get("extensions") or [] if e.get("field") == "status.declared"]
+    declared = {e["value"].get("declared") for e in exts if isinstance(e.get("value"), dict)}
+    row = {"schema": "pb-shadow-review-1", "attempt_id": record["attempt_id"], "predicate": "status.declared",
+           "requested_url": record["requested_url"], "final_url": record["final_url"],
+           "body_sha256": record["body_sha256"], "text_sha256": record["text_sha256"],
+           "as_of": record["as_of"], "extraction_schema": record["schema"],
+           "rules_values": {"real_call": rules.get("real_call"), "current_open": rules.get("current_open"),
+                            "deadline": rules.get("deadline"), "declared": sorted(x for x in declared if x)},
+           "rules_quotes": [e["excerpt"][:280] for e in exts],
+           "llm": {"value": value, "quote": quote[:280], "rejection_reason": cand["reason"]},
+           "llm_verified": False, "reasons": reasons, "second_opinion_required": True,
+           "gap_ids": [t["gap_id"] for t in (record.get("gap_target") or {}).get("targets", []) if t.get("predicate") == "status.declared"]}
+    row["review_id"] = digest(dumps([record["attempt_id"], "status.declared", reasons, record["schema"]]))
+    return [clean(row)]
