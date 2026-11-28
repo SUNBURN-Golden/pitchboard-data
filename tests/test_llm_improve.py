@@ -389,6 +389,70 @@ class ReviewTests(Harness):
         self.assertNotIn(KEY.encode(), self.artifacts())
 
 
+    def test_unverified_not_call_goes_to_review_only(self):
+        from pbdata.collect.shadow.review import reviews, unverified_call_reviews
+        from pbdata.collect.shadow.digest import drafts
+        row = self.run_page()
+        row = copy.deepcopy(row)
+        row["fields"]["open_call"] = None
+        row["baseline"].update(real_call=True, current_open=False)
+        quote = "특강 시리즈 참여자 모집"
+        row["rejected_candidates"] = {"open_call": {"value": dict(is_real_call=False, status="not_call"), "quote": quote,
+                                                    "reason": "unsupported_status"}}
+        rs = unverified_call_reviews(row)
+        self.assertEqual(len(rs), 1)
+        r = rs[0]
+        self.assertEqual(r["reasons"][0], "call_disagreement_unverified")
+        self.assertTrue(r["second_opinion_required"])
+        self.assertFalse(r["llm_verified"])
+        self.assertEqual(r["llm"]["quote"], quote)
+        self.assertEqual(r["predicate"], "status.declared")
+        # Never becomes an accepted field and never enters the scored review set.
+        self.assertIsNone(row["fields"]["open_call"])
+        self.assertFalse(any("call_disagreement_unverified" in x["reasons"] for x in reviews(row)))
+        # Stable id for idempotent publication.
+        self.assertEqual(r["review_id"], unverified_call_reviews(copy.deepcopy(row))[0]["review_id"])
+        # A flagged record gets no digest one-liner.
+        row["reviews"] = rs
+        self.assertFalse(drafts(row, ("ko", "en")))
+        # Not verbatim, rules not a call, accepted open_call, or a positive verdict: nothing to review.
+        for mutate in (lambda x: x["rejected_candidates"]["open_call"].update(reason="quote_not_found"),
+                       lambda x: x["baseline"].update(real_call=False, current_open=False),
+                       lambda x: x["fields"].update(open_call=row["fields"]["open_call"] or {"value": {}}),
+                       lambda x: x["rejected_candidates"]["open_call"].update(value=dict(is_real_call=True, status="open")),
+                       lambda x: x.update(outcome="provider_error")):
+            other = copy.deepcopy(row)
+            mutate(other)
+            self.assertEqual(unverified_call_reviews(other), [])
+        # Closed verdict only matters against a rules-open call.
+        closed = copy.deepcopy(row)
+        closed["rejected_candidates"]["open_call"]["value"] = dict(is_real_call=True, status="closed")
+        self.assertEqual(unverified_call_reviews(closed), [])
+        closed["baseline"]["current_open"] = True
+        self.assertEqual(len(unverified_call_reviews(closed)), 1)
+        # Contact details in the quote are masked like every review row.
+        masked = copy.deepcopy(row)
+        masked["rejected_candidates"]["open_call"]["quote"] = "문의 test@example.com"
+        self.assertNotIn("test@example.com", json.dumps(unverified_call_reviews(masked)))
+
+    def test_runner_publishes_unverified_call_review(self):
+        from test_llm_extract import QUOTE
+        bad = proposal()
+        bad["open_call"] = {"value": {"is_real_call": False, "status": "not_call"}, "quote": QUOTE}
+        bad.update(deadline=None, pay=None, eligibility=None)
+        orig = runner.baseline
+        self.transport = lambda body, key, timeout: (self.calls.append(body), completion(bad))[1]
+        with patch.object(runner, "baseline", side_effect=lambda *a, **k: dict(orig(*a, **k), real_call=True)):
+            row = self.run_page()
+        self.assertEqual(row["outcome"], "ok")
+        self.assertIsNone(row["fields"]["open_call"])
+        self.assertEqual(row["rejected_candidates"]["open_call"]["reason"], "unsupported_status")
+        self.assertTrue(any("call_disagreement_unverified" in r["reasons"] for r in row["reviews"]))
+        p = next((self.root / "data/shadow").glob("review_conflicts_*.jsonl"))
+        self.assertIn("call_disagreement_unverified", p.read_text())
+        self.assertNotIn(KEY.encode(), self.artifacts())
+
+
 class DigestTests(Harness):
     def test_default_off_ko_en_zero_calls_and_recovery(self):
         row = self.run_page()
