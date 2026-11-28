@@ -57,6 +57,8 @@ def main(argv=None) -> int:
         # day were offline, so PR #56 queued 0 retries in its first day while never-fetched rose 464 -> 506.
         # Idempotent per (url, failure count), so run + refresh on the same day never double-queue.
         print("retry jobs:", collector.enqueue_retries(ctx))
+        if a.cmd == "run":      # refresh leases freshness only; evaluate jobs are discovery work
+            print("candidate re-evaluations:", collector.enqueue_eval_retries(ctx))
         # refresh leases freshness jobs only: it used to run the whole queue in priority order, so its hour went to
         # discovery/evaluation jobs and about 5 refresh jobs ran (2026-11-24).
         stats = collector.run(ctx, a.max_jobs, time_budget_s=a.time_budget,

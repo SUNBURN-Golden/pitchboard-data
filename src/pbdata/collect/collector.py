@@ -103,10 +103,16 @@ def h_discover(ctx: Ctx, p: dict, job) -> dict:
 def h_evaluate(ctx: Ctx, p: dict, job) -> dict:
     now = ctx.clock()
     cand = ctx.svc.execute("SELECT * FROM pb_discovery_candidate WHERE cand_id=?", (p["cand_id"],)).fetchone()
-    if cand["state"] != "new":
+    retry = p.get("via") == "retry"
+    if cand["state"] != "new" and not (retry and eval_retryable(cand)):
         return {"skipped": cand["state"]}
     t = ctx.targets[cand["target_id"]]
     ev = evaluate.trial_crawl(ctx.svc, ctx.fetcher, cand, t, now, limit=ctx.limits.get("trial_pages"))
+    if retry or _eval_transient(ev.state, ev.reason, ev.scores):
+        # count transient-failed evaluations so eval_retry_candidates backs off and gives up (rows from before
+        # this counter existed had one failed evaluation)
+        prev = json.loads(cand["score_json"] or "{}").get("eval_attempts", 1) if retry else 0
+        ev.scores["eval_attempts"] = prev + 1 if _eval_transient(ev.state, ev.reason, ev.scores) else prev
     source_id = None
     if ev.state == "registered":
         first = next(iter(ev.pages.values()))
@@ -518,6 +524,72 @@ def enqueue_retries(ctx: Ctx, limit: Optional[int] = None) -> int:
         if scheduler.enqueue(ctx.infra, "fetch_page", "freshness",
                              {"url": r["url"], "site_source_id": owner["source_id"], "depth": r["depth"], "via": "retry"},
                              "retry|%s|%d" % (r["url"], r["failures"]), RETRY_PRIORITY, now, depth=r["depth"]):
+            n += 1
+            if n >= limit:
+                break
+    return n
+
+
+# Discovery candidates whose trial crawl failed transiently. trial_crawl ends an evaluation on the entry page's
+# first fetch: robots.txt unreachable through the proxy, a URLError, a timeout or a 5xx (also on robots.txt) made the
+# candidate deprioritized/rejected for good. 11-29: 354 of 1,076 evaluated candidates sat there, 65 of the 205
+# kr-ko-lit ones (moonji.com, daesan.or.kr, darakwon.co.kr ...), and several answer normally now.
+# Same rule as page retries: only transient causes, 24h/48h backoff, at most EVAL_RETRY_MAX failed evaluations.
+# robots.txt is fetched and obeyed again on every attempt; a robots 5xx is a temporary full disallow, not a permission.
+EVAL_RETRY_REASONS = ("entry_unusable:timeout", "entry_unusable:server_error", "not_permitted:denied_robots:robots_error")
+EVAL_RETRY_REASON_PREFIXES = ("not_permitted:denied_http:host_halted:",)
+EVAL_RETRY_ERROR_CLASSES = RETRY_ERROR_CLASSES + ("request_budget_exhausted",)
+EVAL_RETRY_MAX = 3
+EVAL_RETRY_PRIORITY = 0.4       # above queued first evaluations (<= ~0.34), so a retry is not stuck behind ~10k of them
+
+
+def _eval_transient(state: str, reason: str, scores: dict) -> bool:
+    if state not in ("deprioritized", "rejected") or not reason:
+        return False
+    if reason == "entry_unusable:error":
+        return scores.get("error_class") in EVAL_RETRY_ERROR_CLASSES
+    return reason in EVAL_RETRY_REASONS or reason.startswith(EVAL_RETRY_REASON_PREFIXES)
+
+
+def eval_retryable(cand: sqlite3.Row) -> bool:
+    scores = json.loads(cand["score_json"] or "{}")
+    return _eval_transient(cand["state"], cand["reason"], scores) and scores.get("eval_attempts", 1) < EVAL_RETRY_MAX
+
+
+def eval_retry_candidates(svc: sqlite3.Connection, now: str) -> List[sqlite3.Row]:
+    """Candidates whose last evaluation failed transiently and whose backoff (24h, then 48h) has passed."""
+    t_now = timeutil.parse_iso(now)
+    out = []
+    for r in svc.execute("SELECT * FROM pb_discovery_candidate WHERE state IN ('deprioritized','rejected') "
+                         "AND (reason LIKE 'entry_unusable:%' OR reason LIKE 'not_permitted:%') AND evaluated_at IS NOT NULL "
+                         "ORDER BY evaluated_at, cand_id"):
+        if not eval_retryable(r):
+            continue
+        n = json.loads(r["score_json"] or "{}").get("eval_attempts", 1)
+        if timeutil.parse_iso(r["evaluated_at"]) + dt.timedelta(hours=RETRY_BACKOFF_HOURS * 2 ** (n - 1)) <= t_now:
+            out.append(r)
+    return out
+
+
+def enqueue_eval_retries(ctx: Ctx, limit: Optional[int] = None) -> int:
+    """Queue a fresh trial crawl for transiently failed candidate evaluations (see eval_retry_candidates).
+    The candidate row is not touched until the job runs. Idempotent per (candidate, failed-evaluation count)."""
+    if limit is None:
+        limit = int(os.environ.get("PB_RETRY_EVAL_LIMIT", "150"))
+    if limit <= 0:
+        return 0
+    now = ctx.clock()
+    n = 0
+    queued = scheduler.queued_keys(ctx.infra, "evaluate", "discovery")
+    for r in eval_retry_candidates(ctx.svc, now):
+        if r["target_id"] not in ctx.targets:
+            continue
+        payload = {"cand_id": r["cand_id"], "via": "retry"}
+        if scheduler.dedupe_key("evaluate", payload) in queued:
+            continue
+        attempts = json.loads(r["score_json"] or "{}").get("eval_attempts", 1)
+        if scheduler.enqueue(ctx.infra, "evaluate", "discovery", payload, "evaluate_retry|%s|%d" % (r["cand_id"], attempts),
+                             EVAL_RETRY_PRIORITY, now, depth=r["depth"]):
             n += 1
             if n >= limit:
                 break
