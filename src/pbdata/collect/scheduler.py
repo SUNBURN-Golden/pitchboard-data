@@ -148,7 +148,7 @@ def dedupe_key(kind: str, payload: dict) -> Optional[str]:
     if kind == "discover":
         return "discover|%s|%s|%s" % (payload.get("target_id"), payload.get("strategy"), payload.get("name") or "")
     if kind == "evaluate":
-        return "evaluate|%s" % payload.get("cand_id")
+        return "evaluate|%s" % payload.get("cand_id") + ("|retry" if payload.get("via") == "retry" else "")
     if kind in ("gap_fill", "expand_site"):
         return "%s|%s" % (kind, json.dumps(payload, sort_keys=True))
     return None
