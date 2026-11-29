@@ -31,7 +31,7 @@ FALLBACK_CODES = frozenset({"provider_error", "provider_http_error"})
 UNAVAILABLE_CODES = frozenset({"provider_insufficient_balance"})
 REPAIR_SCHEMA_CODES = frozenset({"invalid_schema", "invalid_model_json", "duplicate_json_key", "invalid_json_number"})
 RECORD_STOPS = frozenset({
-    "provider_http_error", "provider_too_large", "provider_error", "duplicate_json_key",
+    "provider_http_error", "provider_too_large", "provider_error", "provider_quota", "duplicate_json_key",
     "invalid_json_number", "provider_insufficient_balance", "model_mismatch", "invalid_usage", "usage_invariant",
     "invalid_completion", "invalid_model_json", "invalid_schema", "credential_in_response",
     "dispatch_clock_changed", "inactive_window", "disabled", "invalid_config", "config_changed"})

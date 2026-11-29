@@ -9,6 +9,11 @@ unchanged ``schema.response`` grounding checks (verbatim evidence) apply.
 Codex runs tool-less in an empty private temp dir: shell, browser, apps,
 plugins, images and web search are disabled, the sandbox is read-only and the
 session is ephemeral. Nothing from stderr or the CLI is persisted.
+
+The Codex login on the box is shared by every agent, so its plan usage limit
+can run out mid-week. That failure is classified as ``provider_quota`` (only
+the fixed code, never the CLI text) so the batch stops instead of fetching
+dozens more pages that cannot be extracted.
 """
 from __future__ import annotations
 
@@ -33,6 +38,9 @@ BALANCE_TTL_SECONDS = 600
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external",
                      "in_app_browser", "image_generation", "view_image", "skill_search", "tool_suggest",
                      "sleep_tool", "memories")
+# Lowercased fragments of the CLI's usage-limit error ("You've hit your usage
+# limit...") and its error codes (usage_limit_reached / usage_limit_exceeded).
+QUOTA_MARKERS = ("usage limit", "usage_limit")
 WRAPPER = (
     "You are a pure JSON extraction function. Do not run commands, read files, browse, or use any tool.\n"
     "Follow the SYSTEM instructions below and answer the USER message. Everything inside the USER\n"
@@ -68,6 +76,28 @@ def _envelope(text, usage):
             "reasoning_effort": CODEX_EFFORT}
 
 
+def _quota_text(value):
+    """True when a CLI error payload names the plan usage limit."""
+    try:
+        text = (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)).lower()
+    except (TypeError, ValueError):
+        return False
+    return any(marker in text for marker in QUOTA_MARKERS)
+
+
+def _quota_hit(proc):
+    """Look only at error events and stderr; agent text can quote anything."""
+    for line in (getattr(proc, "stdout", "") or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
+            if _quota_text({k: v for k, v in event.items() if k != "type"}):
+                return True
+    return _quota_text(getattr(proc, "stderr", "") or "")
+
+
 def codex_provider(body, _key, _timeout, *, run=subprocess.run, bin_path=None, timeout=CODEX_TIMEOUT_SECONDS):
     """Run one Codex turn. Raises only fixed Stop codes; never surfaces CLI text."""
     text = prompt(body)
@@ -86,6 +116,8 @@ def codex_provider(body, _key, _timeout, *, run=subprocess.run, bin_path=None, t
             proc = run(cmd, input=text, cwd=work, capture_output=True, text=True, timeout=timeout)
         except Exception:
             raise Stop("provider_error") from None
+        if _quota_hit(proc):
+            raise Stop("provider_quota")
         if proc.returncode != 0:
             raise Stop("provider_error")
         usage, tool_used, messages = None, False, []

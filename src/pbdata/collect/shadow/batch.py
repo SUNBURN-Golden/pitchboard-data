@@ -18,6 +18,8 @@ FETCH_BLOCK_COOLDOWN_DAYS = {
     "access_wall": 7, "denied_robots": 7, "denied_http": 7, "invalid_robots": 7, "page_too_large": 7,
     "unsupported_content": 7, "redirect_limit": 7, "empty_page": 7, "blocked_host": 7, "bad_url": 7,
     "fetch_error": 2}
+# ``provider_quota`` (the shared Codex plan hit its usage limit) is deliberately
+# absent: every later target would fail the same way, so the batch stops.
 CONTINUE_OUTCOMES = frozenset({"ok", "provider_http_error", "provider_too_large", "provider_error",
     "duplicate_json_key", "invalid_json_number", "invalid_usage", "invalid_completion",
     "invalid_model_json", "invalid_schema"})
