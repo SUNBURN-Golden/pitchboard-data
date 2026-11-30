@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 import fixture_site
 from helpers import add_outlet, add_source, service
 from pbdata import db, timeutil
-from pbdata.collect.shadow import policy, schema
+from pbdata.collect.shadow import common, policy, schema
 from pbdata.collect.shadow.codex import CODEX_MODEL
 from pbdata.handoff import batch, bot, daemon, deploy, replay, site, status
 
@@ -328,6 +328,45 @@ class HandoffTest(unittest.TestCase):
                          transport=transport, clock=lambda: NOW + dt.timedelta(days=1), time_budget=60,
                          monotonic=lambda: next(ticks), workers=1)
         self.assertEqual(("time_budget", 2), (result["stopped"], result["pages_ok"]))
+
+    def test_bot_provider_quota_stops_the_batch(self):
+        with closing(db.connect(self.live)) as svc:
+            for i in range(6):
+                add_source(svc, f"https://fixture.example/calls/quota-{i}", outlet=self.outlet_id)
+        fetcher = FakeFetcher()
+        transport = Mock(side_effect=common.Stop("provider_quota"))
+        result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
+                         transport=transport, clock=lambda: NOW, workers=1)
+        self.assertEqual(("ok", "provider_quota", 1, 1), (result["outcome"], result["stopped"],
+                                                          result["llm_calls"], transport.call_count))
+        self.assertLessEqual(len(fetcher.urls), 2)
+        path, data = next(batch.ready_batches(self.inbox))
+        items = [json.loads(line) for line in data.splitlines()]
+        self.assertEqual("provider_quota", items[0]["error_code"])
+
+    def test_bot_daily_llm_call_cap_spans_runs(self):
+        with closing(db.connect(self.live)) as svc:
+            for i in range(9):
+                add_source(svc, f"https://fixture.example/calls/daily-{i}", outlet=self.outlet_id)
+        transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
+        first = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                        transport=transport, clock=lambda: NOW, workers=1, daily_llm_calls=4)
+        self.assertEqual((4, 4), (first["llm_calls"], first["pages_ok"]))
+        later = NOW + dt.timedelta(hours=7)
+        fetcher = FakeFetcher()
+        second = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
+                         transport=transport, clock=lambda: later, workers=1, daily_llm_calls=4)
+        self.assertEqual(("daily_cap", 0, []), (second["outcome"], second["llm_calls"], fetcher.urls))
+        self.assertEqual(4, transport.call_count)
+        next_day = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                           transport=transport, clock=lambda: NOW + dt.timedelta(days=1), workers=1,
+                           daily_llm_calls=4)
+        self.assertEqual(4, next_day["llm_calls"])
+        self.assertEqual(4, bot.calls_today(self.folder, NOW))
+
+    def test_bot_budget_mode_defaults(self):
+        self.assertEqual((3600, 2, 60), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
+                                         bot.DEFAULT_DAILY_LLM_CALLS))
 
     def test_default_daemon_consumes_more_than_ten_batches(self):
         for i in range(12):
