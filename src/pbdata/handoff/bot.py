@@ -42,8 +42,13 @@ PROVIDERS = {
 # Codex at effort high takes ~10-60 s per page, so a run is bounded in time (the bot holds the daily and collector
 # locks while it runs) and extracts with a few parallel Codex turns. Unvisited targets are picked up next run,
 # most urgent first.
-DEFAULT_TIME_BUDGET_SECONDS = 3 * 60 * 60
-DEFAULT_WORKERS = 4
+# 2026-11-30 Codex budget mode: the box's Codex plan quota is shared by every bot and resets weekly
+# (next reset 2026-12-06 09:27 KST); DeepSeek has no balance. Until the reset the bot runs once a day (18:00) with a
+# small run and a daily call cap. Restore after the reset: 3 h / 4 workers / no daily cap (None), see
+# docs/qwen_handoff.md "Codex budget mode".
+DEFAULT_TIME_BUDGET_SECONDS = 60 * 60
+DEFAULT_WORKERS = 2
+DEFAULT_DAILY_LLM_CALLS = 60
 DEFAULT_LOCK_WAIT_SECONDS = 30 * 60
 _BUDGET_LOCK = threading.Lock()
 
@@ -146,7 +151,7 @@ def prepare_doc(doc, byte_cap, key):
 def reserve_call(budget, max_calls):
     """Count one LLM call against the run, atomically across extraction workers."""
     with _BUDGET_LOCK:
-        if batch.exceeds(budget["llm_calls"] + 1, max_calls):
+        if budget.get("stopped") == "provider_quota" or batch.exceeds(budget["llm_calls"] + 1, max_calls):
             return False
         budget["llm_calls"] += 1
         return True
@@ -208,6 +213,11 @@ def extract(doc, as_of, caps, key, transport, budget, item, clock=timeutil.utcno
     except common.Stop as exc:
         code = str(exc)
         item.update(outcome="llm_error", error_code=code if code in runner.RECORD_STOPS else "provider_error")
+        if code == "provider_quota":
+            # The shared Codex plan hit its usage limit: stop the batch (same rule as the shadow job, PR #73) instead
+            # of fetching thousands more pages that cannot be extracted.
+            with _BUDGET_LOCK:
+                budget["stopped"] = "provider_quota"
     except Exception:
         item.update(outcome="llm_error", error_code="provider_error")
 
@@ -270,9 +280,28 @@ def fetch_page(target, fetcher, as_of, caps, key, clock, provider=PROVIDER):
     return item, True, doc
 
 
+def calls_today(folder, now):
+    """LLM calls already reserved by bot runs that started on the same KST day (from usage.jsonl)."""
+    today = now.astimezone(timeutil.KST).date()
+    total = 0
+    try:
+        lines = (folder / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        try:
+            row = common.loads(line)
+            if timeutil.parse_iso(row["started_at"]).astimezone(timeutil.KST).date() == today:
+                total += max(0, int(row.get("llm_calls") or 0))
+        except Exception:
+            continue
+    return total
+
+
 def run(root, *, config=CONFIG, probe=probe_proxy, fetcher_factory=policy.PolicyFetcher, transport=None,
         key_loader=None, clock=timeutil.utcnow, provider=PROVIDER, time_budget=DEFAULT_TIME_BUDGET_SECONDS,
-        workers=DEFAULT_WORKERS, max_pages=None, lock_wait=DEFAULT_LOCK_WAIT_SECONDS, monotonic=time.monotonic):
+        workers=DEFAULT_WORKERS, max_pages=None, lock_wait=DEFAULT_LOCK_WAIT_SECONDS, monotonic=time.monotonic,
+        daily_llm_calls=DEFAULT_DAILY_LLM_CALLS):
     default_transport, model, default_key_loader, effort = PROVIDERS[provider]
     transport = transport or default_transport
     key_loader = key_loader or default_key_loader or (lambda: "")
@@ -283,7 +312,7 @@ def run(root, *, config=CONFIG, probe=probe_proxy, fetcher_factory=policy.Policy
                   llm_calls=0, tokens=dict.fromkeys(batch.TOKEN_FIELDS, 0), estimated_cost_usd="0",
                   provider=provider, model=model, reasoning_effort=effort)
     run_opts = dict(time_budget=time_budget, workers=max(1, int(workers)), max_pages=max_pages, monotonic=monotonic,
-                    provider=provider)
+                    provider=provider, daily_llm_calls=daily_llm_calls)
     try:
         with status.locks(root / "locks", ("daily", "collector"), lock_wait) as available:
             if not available:
@@ -305,17 +334,25 @@ def run(root, *, config=CONFIG, probe=probe_proxy, fetcher_factory=policy.Policy
             os.fsync(output.fileno())
         print(f"handoff bot ({provider}) {record['outcome']} pages_ok={record['pages_ok']} "
               f"pages_failed={record['pages_failed']} llm_calls={record['llm_calls']}"
-              + (" stopped=time_budget" if record.get("stopped") else ""), flush=True)
+              + (f" stopped={record['stopped']}" if record.get("stopped") else ""), flush=True)
     return record
 
 
 def collect_run(root, folder, config, fetcher_factory, transport, key_loader, clock, started, record, *,
                 time_budget=DEFAULT_TIME_BUDGET_SECONDS, workers=1, max_pages=None, monotonic=time.monotonic,
-                provider=PROVIDER):
+                provider=PROVIDER, daily_llm_calls=None):
     caps = status.read_json(config, {})
     pricing = common.pricing_snapshot(caps.pop("pricing", None)) if isinstance(caps, dict) else None
     if not batch.valid_caps(caps):
         raise ValueError("invalid_caps")
+    if daily_llm_calls is not None:
+        remaining = max(0, int(daily_llm_calls) - calls_today(folder, started))
+        if remaining == 0:
+            # Today's Codex call budget is spent: no fetching, no batch.
+            record.update(outcome="daily_cap", stopped="daily_cap")
+            return
+        per_run = caps.get("max_llm_calls_per_run")
+        caps["max_llm_calls_per_run"] = remaining if per_run is None else min(per_run, remaining)
     fetcher = fetcher_factory(require_proxy=True, timeout=caps["timeout_seconds"])
     try:
         key = key_loader()
@@ -347,6 +384,8 @@ def collect_run(root, folder, config, fetcher_factory, transport, key_loader, cl
 
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pb-bot-llm") as pool:
         for url, target in targets[:limit]:
+            if record.get("stopped") == "provider_quota":
+                break
             if batch.exceeds(record["llm_calls"] + 1, caps.get("max_llm_calls_per_run")):
                 break
             if deadline is not None and monotonic() >= deadline:
@@ -383,6 +422,8 @@ def main(argv=None, *, lock_held=False):
                         help="stop fetching new pages after this many seconds (in-flight extractions finish)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="parallel LLM extractions")
     parser.add_argument("--max-pages", type=int, default=None, help="process at most this many targets")
+    parser.add_argument("--daily-llm-calls", type=int, default=DEFAULT_DAILY_LLM_CALLS,
+                        help="LLM calls allowed per KST day across runs (0 or less = no daily cap)")
     parser.add_argument("--lock-wait", type=int, default=DEFAULT_LOCK_WAIT_SECONDS,
                         help="seconds to wait for the daily and collector locks")
     args = parser.parse_args(argv)
@@ -393,7 +434,9 @@ def main(argv=None, *, lock_held=False):
                 print("handoff bot already running")
                 return 0
             return int(run(args.root, provider=args.provider, time_budget=args.time_budget, workers=args.workers,
-                           max_pages=args.max_pages, lock_wait=args.lock_wait)["outcome"] == "error")
+                           max_pages=args.max_pages, lock_wait=args.lock_wait,
+                           daily_llm_calls=args.daily_llm_calls if (args.daily_llm_calls or 0) > 0 else None
+                           )["outcome"] == "error")
     except Exception:
         print("handoff bot status_error")
         return 1

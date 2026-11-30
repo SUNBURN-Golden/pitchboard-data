@@ -24,9 +24,9 @@ committed Git tree with the evidence-backed overlay.
 
 Codex runs with the box's Codex CLI login (`/home/box/.local/bin/codex`); no
 API key is read. Pages are fetched in priority order on one thread and
-extracted on `--workers` (default 4) parallel Codex turns. Because the bot
+extracted on `--workers` (default 2 in Codex budget mode, normally 4) parallel Codex turns. Because the bot
 holds the daily and collector locks while it runs, a run stops dispatching new
-pages after `--time-budget` seconds (default 3 h; in-flight extractions
+pages after `--time-budget` seconds (default 1 h in Codex budget mode, normally 3 h; in-flight extractions
 finish, up to the 300 s Codex timeout). Unvisited targets are taken first in
 the next run. `--max-pages` and `--lock-wait` are available for test runs.
 The Cloudflare Pages API and alerts dispatch use direct egress. Page fetches
@@ -34,16 +34,37 @@ require the SOCKS5 proxy.
 
 ## Schedule
 
-The box runs in Asia/Seoul. The bot runs at 11:00 and 18:00 KST. The handoff
-daemon runs at 13:00 KST.
+The box runs in Asia/Seoul. The bot normally runs at 11:00 and 18:00 KST; in
+Codex budget mode (below) it runs at 18:00 KST only. The handoff daemon runs at
+13:00 KST.
 
 These are the proposed cron entries for the box operator.
 
 ```cron
 # Pitchboard handoff bot (Codex gpt-6.2-sol high) / handoff daemon
-0 11,18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh # pb-qwen-bot
+0 18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh # pb-qwen-bot (budget mode; normally 0 11,18)
 0 13 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/handoff_daemon.sh # pb-handoff-daemon
 ```
+
+## Codex budget mode (2026-11-30 until the 2026-12-06 09:27 KST quota reset)
+
+The Codex plan quota is weekly and shared by every bot on the box, and DeepSeek
+has no balance. Until the reset the bot:
+
+- runs once a day at 18:00 KST (cron `0 18`), 1 h time budget, 2 workers;
+- has a daily cap of 60 LLM calls per KST day across runs
+  (`--daily-llm-calls`, counted from `handoff/qwen/usage.jsonl`); when the
+  day's calls are spent a run records outcome `daily_cap` and fetches nothing;
+- stops the batch on the first `provider_quota` (Codex usage limit), like the
+  shadow job (PR #73). This guard stays after the reset.
+
+Reasoning effort stays high: a bot call is ~13.7k input and ~140 output tokens,
+so lower effort would save almost nothing.
+
+Restore after the reset: in `src/pbdata/handoff/bot.py` set
+`DEFAULT_TIME_BUDGET_SECONDS = 3 * 60 * 60`, `DEFAULT_WORKERS = 4`,
+`DEFAULT_DAILY_LLM_CALLS = None` (or pass `--daily-llm-calls 0`), and put the
+cron line back to `0 11,18 * * *`.
 
 ## Paths and controls
 
