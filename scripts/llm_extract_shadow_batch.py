@@ -46,7 +46,7 @@ def main():
         from pbdata.collect.shadow.state import read_fetch_skips
         fetch_skips = read_fetch_skips(args.shadow_root)
     selected = plan(data, limit=args.limit, history=history, config_hash=digest(dumps(config)) if config else None,
-                    fetch_skips=fetch_skips)
+                    fetch_skips=fetch_skips, config=config)
     result = {"selected": len(selected["targets"]), "reasons": selected["reasons"]}
     if not args.plan_only:
         from pbdata.collect.shadow.runner import ShadowRunner
