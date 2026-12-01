@@ -92,6 +92,46 @@ class InputSafetyTests(unittest.TestCase):
         self.assertFalse(planner.plan(export(candidate()), history=[h], config_hash="config")["targets"])
         self.assertTrue(planner.plan(export(candidate(predicate="status.declared")), history=[h], config_hash="config")["targets"])
 
+    def test_done_matches_text_hash_when_bytes_differ(self):
+        # Live refetch bytes differ (nonce/timestamp) but the normalized text is identical.
+        h = dict(outcome="ok", final_url=URL, source_content_hash="f" * 64, text_sha256="a" * 64,
+                 prompt_sha256=schema.PROMPT_HASH, schema_sha256=schema.SCHEMA_HASH, config_sha256="config",
+                 baseline={"deadline": []}, timestamp_utc=NOW.isoformat())
+        same_text = candidate(text_hash="a" * 64)
+        p = planner.plan(export(same_text), history=[h], config_hash="config")
+        self.assertFalse(p["targets"])
+        self.assertEqual(p["reasons"], {"skip_static_already_done": 1})
+        p = planner.plan(export(candidate(predicate="status.declared", text_hash="a" * 64)), history=[h], config_hash="config")
+        self.assertEqual(p["reasons"], {"skip_time_sensitive_no_boundary": 1})
+        # Changed text, or no service text hash, is still a fresh target.
+        self.assertTrue(planner.plan(export(candidate(text_hash="b" * 64)), history=[h], config_hash="config")["targets"])
+        self.assertTrue(planner.plan(export(candidate()), history=[h], config_hash="config")["targets"])
+        # A failed attempt on the same text never counts as done, but marks the page attempted.
+        failed = dict(h, outcome="provider_error")
+        p = planner.plan(export(same_text), history=[failed], config_hash="config")
+        self.assertTrue(p["targets"] and p["targets"][0]["targets"][0]["shadow_attempted"])
+
+    def test_done_survives_operational_config_change_only(self):
+        cfg = {"enabled": True, "mode": "shadow", "model": "deepseek-flash", "max_page_utf8_bytes": 24000,
+               "max_output_tokens": 2048, "timeout_seconds": 30, "egress": "sandbox",
+               "window_start_utc": "2026-11-27T00:00:00Z", "window_end_utc": "2026-12-04T00:00:00Z",
+               "pricing": {"verified_on": "2026-11-27"}}
+        h = dict(outcome="ok", final_url=URL, body_sha256=candidate()["content_hash"],
+                 prompt_sha256=schema.PROMPT_HASH, schema_sha256=schema.SCHEMA_HASH,
+                 config_sha256=common.digest(common.dumps(cfg)), config_snapshot=cfg, baseline={"deadline": []})
+        extended = dict(cfg, window_end_utc="2026-12-11T00:00:00Z", pricing={"verified_on": "2026-12-02"}, timeout_seconds=45)
+        self.assertFalse(planner.plan(export(candidate()), history=[h], config_hash=common.digest(common.dumps(extended)),
+                                      config=extended)["targets"])
+        for change in ({"model": "deepseek-pro"}, {"max_page_utf8_bytes": 48000}, {"max_output_tokens": 4096}, {"new_knob": 1}):
+            changed = dict(cfg, **change)
+            self.assertTrue(planner.plan(export(candidate()), history=[h], config_hash=common.digest(common.dumps(changed)),
+                                         config=changed)["targets"], change)
+        # Legacy history without a snapshot still needs the exact full-config hash.
+        legacy = {k: v for k, v in h.items() if k != "config_snapshot"}
+        self.assertTrue(planner.plan(export(candidate()), history=[legacy], config_hash=common.digest(common.dumps(extended)),
+                                     config=extended)["targets"])
+        self.assertFalse(planner.plan(export(candidate()), history=[legacy], config_hash=h["config_sha256"], config=cfg)["targets"])
+
     def test_db_snapshot_parity_and_no_writes(self):
         p = self.tmp_path / "fixture.sqlite"
         c = sqlite3.connect(p)

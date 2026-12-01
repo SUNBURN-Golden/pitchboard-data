@@ -127,11 +127,36 @@ def recent_fetch_blocks(fetch_skips, day):
     return blocked
 
 
-def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=()):
+# Operational config keys: changing them (window, pricing, caps, timeout) does not
+# change what the model is asked or how answers are validated, so a prior
+# successful extraction stays "done" across e.g. a window extension.
+OPERATIONAL_CONFIG_KEYS = frozenset({
+    "enabled", "window_start_utc", "window_end_utc", "pricing", "qwen_pricing", "codex_pricing",
+    "daily_call_cap", "daily_cost_cap_usd", "monetary_cap", "timeout_seconds"})
+
+
+def extraction_fingerprint(config):
+    """Digest of the extraction-relevant config; unknown keys count as relevant."""
+    from .common import digest, dumps
+    return digest(dumps({k: v for k, v in config.items() if k not in OPERATIONAL_CONFIG_KEYS}))
+
+
+def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=(), config=None):
     if limit is not None and (type(limit) is not int or limit < 0):
         raise Stop("invalid_limit")
     from .schema import PROMPT_HASH, SCHEMA_HASH
     reasons, candidates = Counter(), []
+    fingerprint = extraction_fingerprint(config) if isinstance(config, dict) else None
+
+    def config_match(h):
+        # Plan-only inspection may not load a private config (credentials stay
+        # untouched), so it matches any recorded config.
+        if config_hash is None and fingerprint is None:
+            return True
+        snapshot = h.get("config_snapshot")
+        if fingerprint is not None and isinstance(snapshot, dict):
+            return extraction_fingerprint(snapshot) == fingerprint
+        return config_hash is not None and h.get("config_sha256") == config_hash
     rows = data["rows"]
     blocked = recent_fetch_blocks(fetch_skips, stamp(data["exported_at_utc"]).date())
     latest = {}
@@ -195,18 +220,19 @@ def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=()):
             # The export carries the service ``content_hash``. Attempt rows record
             # that same contract as ``source_content_hash``; ``body_sha256`` is the
             # raw-byte fallback for legacy rows and held-out fixtures.
+            # Live refetches often carry a different byte hash (timestamps, nonces) while the
+            # extracted text is identical; the service ``text_hash`` equals the attempt's
+            # ``text_sha256`` (same normalized document text the model saw), so match either.
             def same_source(h):
-                return (h.get("source_content_hash") or h.get("body_sha256")) == r.get("content_hash")
-            attempts = [h for h in history if h.get("final_url") == r["final_url"] and r.get("content_hash")
-                        and same_source(h)]
+                if r.get("content_hash") and (h.get("source_content_hash") or h.get("body_sha256")) == r["content_hash"]:
+                    return True
+                return bool(r.get("text_hash")) and h.get("text_sha256") == r["text_hash"]
+            attempts = [h for h in history if h.get("final_url") == r["final_url"] and same_source(h)]
             r["shadow_attempted"] = bool(attempts)
             r["shadow_last_attempt"] = max((h.get("timestamp_utc", "") for h in attempts), default="")
-            # Plan-only inspection may not load a private config (credentials stay
-            # untouched), so it matches any recorded config hash.
-            done = any(h.get("outcome") == "ok" and h.get("final_url") == r["final_url"] and r.get("content_hash")
+            done = any(h.get("outcome") == "ok" and h.get("final_url") == r["final_url"]
                        and same_source(h) and h.get("prompt_sha256") == PROMPT_HASH
-                       and h.get("schema_sha256") == SCHEMA_HASH
-                       and (config_hash is None or h.get("config_sha256") == config_hash) for h in history)
+                       and h.get("schema_sha256") == SCHEMA_HASH and config_match(h) for h in history)
             if r["url"] in blocked:
                 raise Stop("skip_recent_fetch_block")
             if done and r["predicate"] in STATIC:
