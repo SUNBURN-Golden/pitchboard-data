@@ -41,6 +41,33 @@ class KoreanDeadlineTests(unittest.TestCase):
         d = deadlines("원고 마감: 2026년 11월 30일(월) 18:00까지 이메일 접수")
         self.assertEqual(d["deadline.closes_on"], {"date": "2026-11-30", "tz_source": "unknown", "time": "18:00"})
 
+    def test_korean_hour_times(self):
+        cases = {
+            "원고 마감: 2026년 12월 15일(화) 18시까지 우편 접수": "18:00",
+            "접수 마감 2026. 12. 15. 오후 3시": "15:00",
+            "2026.12.15 오후 6시 30분까지 도착분에 한함": "18:30",
+            "2027년 1월 7일(목) 자정(밤 11시 59분, 한국시간)에 마감": "23:59",
+            "2026년 10월 1일 오전 10시부터 선착순 접수": "10:00",
+            "2026년 10월 1일 오전 12시 마감": "00:00",
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(find_dates(text)[0].time, want)
+
+    def test_korean_hour_not_guessed(self):
+        for text in ("마감 2026년 12월 15일 5시까지",          # bare 5시: morning or afternoon
+                     "마감 2026년 12월 15일 밤 12시",           # midnight of which day
+                     "2026년 12월 15일 마감, 시 5편 이상",       # 시 = poem
+                     "2026년 12월 15일 마감 (분량 2시간 이내 영상)",
+                     "2026년 12월 15일 16시상식"):
+            with self.subTest(text=text):
+                self.assertIsNone(find_dates(text)[0].time)
+
+    def test_korean_hour_not_taken_from_next_date(self):
+        hits = find_dates("접수 2026. 12. 1. ~ 12. 15. 오후 5시")
+        self.assertIsNone(hits[0].time)
+        self.assertEqual(hits[1].time, "17:00")
+
     def test_time_range_is_not_a_date_range(self):
         hits = find_dates("일시 2026. 9. 30.(수) 14:00–18:00")
         self.assertEqual([h.iso for h in hits], ["2026-09-30"])

@@ -29,6 +29,9 @@ RANGE_TAIL_KO = re.compile(r"[~∼–\-]\s*(?:(\d{1,2})\s*[./월]\s*(\d{1,2})\s*
 RANGE_TAIL = re.compile(r"^(?:[\s.)(월화수목금토일a-zA-Z가-힣]|(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)){0,14}?[~∼–\-]\s*(\d{1,2})\s*[./월]\s*(\d{1,2})\s*(?:일|\.)?")
 # 24h clock ("18:00까지", "23:59:59 (KST)"); only read when no am/pm time is present
 TIME24_RE = re.compile(r"(?<![\d:.])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?![\d:])")
+# Korean hour clock ("18시까지", "오후 3시", "밤 11시 59분"); a bare hour is read only when it is unambiguous 24h (13-23),
+# and words that merely start with 시 (시간, 시상, 시행, 시집, 시민, ...) are not times
+TIME_KO_RE = re.compile(r"(?:(오전|오후|낮|밤|저녁|새벽|아침)\s*)?(?<![\d:.])(\d{1,2})\s*시(?![간대민청장상행즌리집조작각점])(?:\s*(\d{1,2})\s*분)?")
 TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b(?:\s*\(?(%s)\)?)?" % "|".join(TZ_ABBR), re.I)
 TZ_RE = re.compile(r"\b(%s)\b" % "|".join(TZ_ABBR))
 
@@ -49,6 +52,33 @@ def _mk(y, m, d) -> Optional[str]:
         return dt.date(int(y), int(m), int(d)).isoformat()
     except ValueError:
         return None
+
+
+def _ko_hour(s: str) -> Optional[str]:
+    k = TIME_KO_RE.search(s)
+    if not k:
+        return None
+    ap, hh, mm = k.group(1), int(k.group(2)), int(k.group(3) or 0)
+    if mm > 59 or hh > 23:
+        return None
+    if ap in ("오후", "저녁", "밤"):
+        if hh == 12 or hh == 0:
+            return None                      # '밤 12시' / '오후 12시' are ambiguous
+        if hh < 12:
+            hh += 12
+    elif ap == "낮":
+        if 1 <= hh <= 6:
+            hh += 12
+        elif hh != 12:
+            return None
+    elif ap in ("오전", "새벽", "아침"):
+        if hh == 12:
+            hh = 0
+        elif hh > 12:
+            return None
+    elif not (13 <= hh <= 23):
+        return None                          # bare '3시' / '10시' could be either half of the day
+    return "%02d:%02d" % (hh, mm)
 
 
 def find_dates(text: str) -> List[DateHit]:
@@ -89,6 +119,8 @@ def find_dates(text: str) -> List[DateHit]:
             t24 = TIME24_RE.search(window[:max(0, stop)])
             if t24:
                 h.time = "%02d:%02d" % (int(t24.group(1)), int(t24.group(2)))
+            else:
+                h.time = _ko_hour(window[:max(0, stop)])
         if t:
             hh, mm, ap = int(t.group(1)), int(t.group(2) or 0), t.group(3).lower().replace(".", "")
             if 1 <= hh <= 12:
