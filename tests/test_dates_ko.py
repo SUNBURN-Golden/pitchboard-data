@@ -68,6 +68,43 @@ class KoreanDeadlineTests(unittest.TestCase):
         self.assertIsNone(hits[0].time)
         self.assertEqual(hits[1].time, "17:00")
 
+    def test_weekday_places_yearless_korean_date(self):
+        cases = [("접수 기간 11. 13.(금) ~ 11. 30.(월) 18:00까지", [2026], ["2026-11-13", "2026-11-30"]),
+                 ("12/18(금) 마감", [2026], ["2026-12-18"]),
+                 ("발송 마감일 : 9월 22일(화) 낮 12시", [2026], ["2026-09-22"]),
+                 ("대본공모 2027.1.5.(화)~1.28.(목) 15:00까지", None, ["2027-01-05", "2027-01-28"]),
+                 ("마감 1월 8일(금요일)", [2026], ["2027-01-08"]),          # posted in 2026, closes early next year
+                 ("접수 마감 11. 30.(월)", [2027], ["2026-11-30"])]          # '2027 레지던시' recruited in 2026
+        for text, refs, want in cases:
+            with self.subTest(text=text):
+                hits = find_dates(text, refs)
+                self.assertEqual([h.iso for h in hits], want)
+                self.assertFalse(hits[-1].year_explicit)
+
+    def test_weekday_date_not_guessed(self):
+        for text, refs in (("12/18(금) 마감", None),                  # no year anywhere: never placed
+                           ("12/18(화) 마감", [2026]),                # 2025-12-18 Thu, 2026 Fri, 2027 Sat: no Tuesday
+                           ("12/18(금) 마감", [2025, 2027]),          # both references agree on 2026 -> placed once
+                           ("지난 10월 7일(수)부터 11일(일)까지 열린 도서전", [2026]),   # past-event report
+                           ("9월 11일(금)부터 20일(일)까지 축제를 개최했다", [2026]),     # lone start
+                           ("셋째 날인 10월 23일(금)에는 문화유산을 찾았다", [2026])):  # no period cue
+            with self.subTest(text=text):
+                got = [h.iso for h in find_dates(text, refs)]
+                if refs == [2025, 2027]:
+                    self.assertEqual(got, ["2026-12-18"])
+                else:
+                    self.assertEqual(got, [])
+
+    def test_weekday_date_ambiguous_refs(self):
+        # 2020-12-18 and 2026-12-18 are both Fridays; references 2020 and 2026 would place it twice -> not placed
+        self.assertEqual(find_dates("12/18(금) 마감", [2020, 2026]), [])
+
+    def test_weekday_date_extracted_with_page_year(self):
+        doc = Doc("html", title="2026 신인 공모", segments=[Segment(0, "p", "원고 마감: 12/18(금) 오후 6시까지")])
+        closes = [e.value for e in prof.extract(doc) if e.field == "deadline.closes_on"]
+        self.assertEqual(closes[0]["date"], "2026-12-18")
+        self.assertEqual(closes[0]["time"], "18:00")
+
     def test_time_range_is_not_a_date_range(self):
         hits = find_dates("일시 2026. 9. 30.(수) 14:00–18:00")
         self.assertEqual([h.iso for h in hits], ["2026-09-30"])

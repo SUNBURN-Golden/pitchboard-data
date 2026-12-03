@@ -1,10 +1,11 @@
-"""Rule-based date reading for en/ko notices. Only unambiguous dates with an explicit year are returned."""
+"""Rule-based date reading for en/ko notices. Only unambiguous dates are returned: an explicit year, a range tail that
+inherits the start's year, or a Korean month/day whose stated weekday fixes exactly one year next to a year the page states."""
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
 import re
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from ..timeutil import TZ_ABBR
 
@@ -28,6 +29,13 @@ RANGE_TAIL_KO = re.compile(r"[~∼–\-]\s*(?:(\d{1,2})\s*[./월]\s*(\d{1,2})\s*
 # "2026. 9. 14.(월) 10:00 ~ 10. 16.(금)": the start may carry a weekday and a 24h time before the range separator
 RANGE_TAIL = re.compile(r"^(?:[\s.)(월화수목금토일a-zA-Z가-힣]|(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)){0,14}?[~∼–\-]\s*(\d{1,2})\s*[./월]\s*(\d{1,2})\s*(?:일|\.)?")
 # 24h clock ("18:00까지", "23:59:59 (KST)"); only read when no am/pm time is present
+# yearless Korean month/day with a stated weekday: "12/18(금)", "11. 13.(금)", "9월 22일(화)", "1.28.(목요일)"
+MD_WD_KO = re.compile(r"(?<![\d./])(\d{1,2})\s*(?:[./]\s*(\d{1,2})\s*\.?|월\s*(\d{1,2})\s*일)\s*\(\s*([월화수목금토일])(?:요일)?\s*\)")
+WEEKDAYS_KO = "월화수목금토일"
+# ...and only when it reads as a period/deadline: a cue close by, and not a past-event report ("지난 10월 7일(수)부터")
+MD_WD_CUE = re.compile(r"(마감|접수|신청|응모|제출|기한|공모|모집|까지|[~∼–])")
+MD_WD_PAST = re.compile(r"지난\s*$")
+YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 TIME24_RE = re.compile(r"(?<![\d:.])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?![\d:])")
 # Korean hour clock ("18시까지", "오후 3시", "밤 11시 59분"); a bare hour is read only when it is unambiguous 24h (13-23),
 # and words that merely start with 시 (시간, 시상, 시행, 시집, 시민, ...) are not times
@@ -81,7 +89,22 @@ def _ko_hour(s: str) -> Optional[str]:
     return "%02d:%02d" % (hh, mm)
 
 
-def find_dates(text: str) -> List[DateHit]:
+def year_by_weekday(month: int, day: int, weekday: int, ref_years: Iterable[int]) -> Optional[int]:
+    """The one year within +-1 of a reference year on which month/day falls on the stated weekday (Mon=0), else None.
+    Within any 3 consecutive years a month/day never repeats its weekday, so one reference year gives at most one answer;
+    several reference years must agree."""
+    found = set()
+    for r in set(ref_years):
+        for y in (r - 1, r, r + 1):
+            iso = _mk(y, month, day)
+            if iso and dt.date.fromisoformat(iso).weekday() == weekday:
+                found.add(y)
+    return found.pop() if len(found) == 1 else None
+
+
+def find_dates(text: str, ref_years: Optional[Iterable[int]] = None) -> List[DateHit]:
+    """ref_years: years the surrounding page states, used only to place a yearless Korean date that carries a weekday;
+    default: the years written in text itself."""
     hits: List[DateHit] = []
     taken = []
     for name, rx in PATTERNS:
@@ -98,6 +121,20 @@ def find_dates(text: str) -> List[DateHit]:
             if iso:
                 hits.append(DateHit(iso, m.start(), m.end()))
                 taken.append((m.start(), m.end()))
+    refs = set(ref_years) if ref_years is not None else {int(y) for y in YEAR_RE.findall(text)}
+    if refs:
+        for m in MD_WD_KO.finditer(text):
+            if any(a <= m.start() < b for a, b in taken) or MD_WD_PAST.search(text[max(0, m.start() - 8):m.start()]) \
+                    or not MD_WD_CUE.search(text[max(0, m.start() - 30):m.end() + 12]):
+                continue
+            mo, d = int(m.group(1)), int(m.group(2) or m.group(3))
+            y = year_by_weekday(mo, d, WEEKDAYS_KO.index(m.group(4)), refs)
+            if y is not None:
+                hits.append(DateHit(_mk(y, mo, d), m.start(), m.end(), year_explicit=False))
+                taken.append((m.start(), m.end()))
+        # "9월 11일(금)부터 20일(일)까지": a start whose end has no month is a start, never a lone closing date
+        hits = [h for h in hits if h.year_explicit or not re.match(r"\s*부터", text[h.end:])
+                or any(h.end < o.start <= h.end + 40 for o in hits)]
     hits.sort(key=lambda h: h.start)
     # range tail without year ("2026.10.1 ~ 10.31")
     extra: List[DateHit] = []
