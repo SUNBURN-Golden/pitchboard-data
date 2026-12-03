@@ -8,7 +8,7 @@ import re
 import urllib.parse
 from typing import Dict, List, Optional, Tuple
 
-from ..collect.dates import find_dates
+from ..collect.dates import MD_WD_KO, find_dates
 from ..collect.parse import Doc, Link, Segment
 
 EXTRACTOR_VERSION = "pb-rules-10"  # 10: "always open" needs a submission subject; admissions and graphic-art pages are not writing calls;  9: a board post's 마감일/게시기간 metadata line is not a deadline;  8: academic meeting/conference deadline lines are not writing deadlines;  7: explicit submission-fee payment instructions can state a fee without an amount
@@ -343,6 +343,18 @@ def _money(cur: str, amt: str, man: Optional[str] = None) -> Tuple[str, float]:
     return cur, v
 
 
+def ref_years(doc: Doc, si: int) -> set:
+    """Years the page states closest to segment si: the segment itself, else its heading and the page title, else the three
+    segments either side, else the whole page. Only used to place a yearless Korean date by its stated weekday."""
+    seg = doc.segments[si]
+    near = " ".join(s.text for s in doc.segments[max(0, si - 3):si + 4])
+    for txt in (seg.text, seg.heading + " " + doc.title, near, doc.text()):
+        ys = {int(y) for y in YEAR_RE.findall(txt)}
+        if ys:
+            return ys
+    return set()
+
+
 def extract(doc: Doc, ocr: bool = False) -> List[Ext]:
     out: List[Ext] = []
     src_conf = 0.8 if ocr else 1.0
@@ -355,7 +367,7 @@ def extract(doc: Doc, ocr: bool = False) -> List[Ext]:
     for si, seg in enumerate(doc.segments):
         t = seg.text
         # --- dates
-        hits = find_dates(t)
+        hits = find_dates(t, ref_years(doc, si) if MD_WD_KO.search(t) else None)
         if hits and DEADLINE_CUE.search(t) and not (NOT_DEADLINE_CUE.search(t) and not re.search(r"deadline|마감|접수|submit|due", t, re.I)) \
                 and not page_nonwriting \
                 and not board_posting_period(doc.segments, si) \
