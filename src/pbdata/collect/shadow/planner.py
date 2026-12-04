@@ -257,8 +257,12 @@ def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=(), conf
     for r in candidates:
         best.setdefault(r["gap_id"], r)
     candidates = list(best.values())
+    # Page relevance outranks predicate priority. Shadow history through 2026-12-03:
+    # fee gaps on pages with a same-raw fee cue yielded a fee 4/47 times, but 0/96
+    # on rules/recruitment or outlet-fallback pages, which had filled whole batches
+    # ahead of 3k+ deadline gaps whose page carries a deadline cue (~19% yield).
     def tier(r):
-        return PRIORITY[r["predicate"]], r["shadow_attempted"], -r.get("importance", .5)
+        return r.get("relevance", 2), PRIORITY[r["predicate"]], r["shadow_attempted"], -r.get("importance", .5)
     ordered = []
     for priority in sorted({tier(r) for r in candidates}):
         outlets = defaultdict(deque)

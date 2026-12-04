@@ -153,7 +153,10 @@ JSON is supplied. Missing eligible URLs produce counts/reasons, not random fills
 ### Ordering, deduplication, and dispatch
 
 The native fee predicate is `fee.submission`; normalize only documented export
-aliases such as `submission_fee` to it. Order fee gaps first, then
+aliases such as `submission_fee` to it. Order first by page `relevance` (0 same-raw
+predicate cue, 1 rules/recruitment, 2 outlet fallback; added 2026-12-05 after fee
+gaps on relevance 1/2 pages yielded 0 fees in 96 shadow attempts), then within
+each relevance level order fee gaps first, then
 `deadline.closes_on`, then `status.declared`, `compensation.rate`, and the
 eligibility predicates. `rights.simultaneous` and `policy.ai` are unsupported by
 this schema increment; report `unsupported_predicate` instead of spending calls
