@@ -64,6 +64,18 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(common.Stop, "invalid_gap_export"):
             planner.plan(export(candidate(body="must never enter metadata")))
 
+    def test_page_relevance_outranks_predicate_priority(self):
+        rows = [candidate(gap_id="gap_fee2", url="https://example.org/home", relevance=2),
+                candidate(gap_id="gap_fee1", owner_outlet_id="out_2", url="https://example.net/rules", relevance=1),
+                candidate(gap_id="gap_dl0", owner_outlet_id="out_3", url="https://example.com/deadline",
+                          predicate="deadline.closes_on", relevance=0),
+                candidate(gap_id="gap_fee0", owner_outlet_id="out_4", url="https://example.info/fees", relevance=0)]
+        p = planner.plan(export(*rows))
+        self.assertEqual([t["url"] for t in p["targets"]], ["https://example.info/fees", "https://example.com/deadline",
+                                                            "https://example.net/rules", "https://example.org/home"])
+        self.assertEqual([t["url"] for t in planner.plan(export(*rows), limit=2)["targets"]],
+                         ["https://example.info/fees", "https://example.com/deadline"])
+
     def test_shadow_excludes_soulbound_before_dns_and_legacy_score_versions(self):
         from pbdata.collect.shadow.policy import canonical_url
         with patch("socket.socket", side_effect=AssertionError("network")):
