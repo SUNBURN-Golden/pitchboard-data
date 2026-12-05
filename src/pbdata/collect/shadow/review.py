@@ -46,7 +46,10 @@ def reviews(record):
                 (rules["real_call"] and not value["is_real_call"]) or
                 (llm_open and negative_open) or (value["is_real_call"] and not rules["real_call"] and explicit_negative)):
                 reasons, second = ["call_disagreement"], True
-            elif not rules["real_call"] and not explicit_negative:
+            elif not rules["real_call"] and not explicit_negative and value["is_real_call"]:
+                # Only a model call verdict on a page rules did not call is worth a look. When both
+                # opinions say "not a call" (rules real_call=false, model not_call) they agree; that
+                # was 17 of 102 queued rows through 2026-12-05 and nothing a reviewer could act on.
                 reasons = ["baseline_uncertain"]
             rule_values = {"real_call": rules["real_call"], "current_open": rules["current_open"],
                            "deadline": rules["deadline"], "declared": sorted(x for x in declared if x)}
