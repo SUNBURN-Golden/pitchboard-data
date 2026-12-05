@@ -25,14 +25,38 @@ REQUIRED = {  # predicate -> (subject_type, importance)
     "policy.ai": ("outlet", 0.4),
     "eligibility.region": ("outlet", 0.6),
 }
+# A cue marks "the page talks about this field but no rule could read it", which keeps the gap classed not_extracted
+# (and re-queued for gap_fill) instead of honestly absent. 12-06: bare words made most cues noise -- "close" (3078 of
+# 4107 deadline cues: "× Close Menu", "hold me close"), "international" (2838: "International Programs"), bare "AI"/"ai",
+# "pays tribute", "tuition and fees" -- so cues now need the submission/entry sense of the word.
+_SUBJ = r"(?:submissions?|entries|entry|applications?|nominations?|reading period|call|contest|competition|prize|award|window|period)"
 FIELD_CUES = {
-    "deadline.closes_on": re.compile(r"(deadline|due date|closes?\b|closing date|마감|접수\s*기간|모집\s*기간)", re.I),
+    "deadline.closes_on": re.compile(r"(deadline|due date|closing date|" + _SUBJ + r"(?:\s+\w+){0,2}\s+clos(?:e|es|ing)\b|"
+                                     r"\bclos(?:es|ing)\s+(?:on|at|for|date|midnight)\b|\bclose\s+(?:on\s+)?(?:\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|"
+                                     r"\b(?:we|we'll|we will|will|may|can|automatically)\s+(?:\w+\s+)?close\b|close of (?:the )?(?:application|submission|entry|reading|nomination)|"
+                                     r"마감|접수\s*기간|모집\s*기간)", re.I),
     "status.declared": re.compile(r"(open for|now open|closed to|currently (open|closed)|접수\s*중|모집\s*중|접수\s*마감)", re.I),
-    "fee.submission": re.compile(r"(\bfees?\b|free of charge|응모료|참가비|접수비|무료)", re.I),
-    "compensation.rate": re.compile(r"(\bpay(s|ment)?\b|\bpaid\b|honorarium|compensation|원고료|고료|사례비)", re.I),
+    "fee.submission": re.compile(r"((?:submission|entry|entries|reading|contest|competition|application|processing|handling)\s+fees?\b|"
+                                 r"\bfees?\s+(?:to (?:submit|enter)|per (?:entry|submission|poem|story|manuscript|piece))|"
+                                 r"\bno\s+(?:\w+\s+)?fees?\b|\bno[- ]fee|\bfee[- ]free|free to (?:submit|enter)|free of charge|\bfee\s*:|"
+                                 r"(?:entry|submission|reading) and \w+ fees?\b|\bfee of\b|[$£€]\s?\d\S*\s+(?:\w+\s+)?fee\b|"
+                                 r"응모료|참가비|접수비|무료)", re.I),
+    "compensation.rate": re.compile(r"(\bpays?\s+(?:\$|£|€|us\$|\d|contributors|writers|authors|poets|artists|for (?:accepted|published|each|all)|per\b|an? (?:honorarium|flat|token))|"
+                                    r"\bpay\s+(?:all|each|every|our)\s+(?:of\s+)?(?:our\s+)?(?:contributors|writers|authors|poets)|\b(?:able|unable|happy) to pay\b|"
+                                    r"\bpayment\s+(?:of|is|for (?:accepted|published|contributions?|work|poems?|stories|pieces?|essays?)|upon|on (?:acceptance|publication)|rates?)|"
+                                    r"\bpayment for (?:your|the|their|his|her) (?:work|poetry|poems?|story|stories|writing)|royalt|"
+                                    r"\bpaid\s+(?:upon|on|at|within)\s+(?:acceptance|publication)|\b(?:offer|provide|make)\s+(?:a\s+)?(?:pay|payment)\b|"
+                                    r"\b(?:unpaid|paying (?:market|venue|publication|contributors))\b|\bpay(?:ment)? rates?\b|per word|honorarium|"
+                                    r"contributor (?:copies|payment)|원고료|고료|사례비)", re.I),
     "rights.simultaneous": re.compile(r"(simultaneous|이중\s*투고|중복\s*투고)", re.I),
-    "policy.ai": re.compile(r"(\bAI\b|artificial intelligence|generative|생성형|인공지능)", re.I),
-    "eligibility.region": re.compile(r"(eligib|residents?|citizens?|open to|international|worldwide|자격|거주|국적)", re.I),
+    "policy.ai": re.compile(r"((?-i:\bAI\b)[- ]?(?:generated|written|assisted|created|tools?|content|writing|art|images?|use|policy|programs?)|"
+                            r"(?:use of|using|by|with|from|used) (?-i:AI)\b|(?-i:\bAI\b) (?:to (?:generate|write|create)|(?:text |image |video )?generators?)|"
+                            r"generative|artificial intelligence|large language model|chatgpt|생성형|인공지능|(?-i:AI)\s*(?:활용|사용|이용|정책|가이드))", re.I),
+    "eligibility.region": re.compile(r"(eligib|open to (?:writers|authors|poets|anyone|all|everyone|residents|citizens|entrants|submissions|international|those)|"
+                                     r"open to [\w-]+ (?:writers|translators|poets|authors|applicants)|[\w-]+-based (?:writers|translators|poets|authors|applicants)|"
+                                     r"(?:residents?|citizens?|nationals?) of\b|(?-i:[A-Z][a-z]+) (?:citizens|residents|nationals)\b|resident in|\bresid(?:e|ing) (?:in|outside)\b|resident(?:s)? (?:only|outside)|"
+                                     r"international (?:submissions|entries|writers|authors|poets|entrants|applicants|contributors)|"
+                                     r"(?:from|living) (?:anywhere|outside|around the world|all over)|worldwide|자격|거주|국적)", re.I),
 }
 # Where to look for a missing field on the same site (reverse search, site-internal).
 FIELD_HINTS = {
