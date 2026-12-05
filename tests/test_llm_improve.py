@@ -424,6 +424,13 @@ class ReviewTests(Harness):
         self.assertTrue(any("baseline_uncertain" in r["reasons"] for r in rs))
         # Missing baseline fields produce candidate fills, never conflicts.
         self.assertTrue(any(r["reasons"] == ["candidate_fill"] for r in rs))
+        # Both opinions saying "not a call" agree: no status review is queued.
+        agree = copy.deepcopy(changed)
+        agree["fields"]["open_call"]["value"] = dict(is_real_call=False, status="not_call")
+        self.assertFalse(any(r["predicate"] == "status.declared" for r in reviews(agree)))
+        # A rules real call the model rejects is still a second-opinion row.
+        agree["baseline"].update(real_call=True)
+        self.assertTrue(any(r["predicate"] == "status.declared" and r["second_opinion_required"] for r in reviews(agree)))
         # A failure publishing derived rows happens after the completed attempt
         # is durable; recovery must publish them without another provider call.
         self.root = self.base / "recover"
