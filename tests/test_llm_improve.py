@@ -76,6 +76,28 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual([t["url"] for t in planner.plan(export(*rows), limit=2)["targets"]],
                          ["https://example.info/fees", "https://example.com/deadline"])
 
+    def test_non_call_page_types_rank_last_and_lose_the_gap_source(self):
+        for url in ("https://admissions.example.edu/applying/how-to-apply/", "https://example.edu/academics/calendars/",
+                    "https://example.edu/career-education/hire/employer-faqs", "https://example.org/news/a-story",
+                    "https://example.org/2026-2027-academic-year-events", "https://example.co.uk/open-days/",
+                    "https://example.org/product/a-book/", "https://example.org/whats_on/talk", "https://example.com/book/a-title/"):
+            self.assertTrue(planner.non_call_page(url), url)
+        for url in ("https://example.org/submissions/", "https://example.org/contest/faq",
+                    "https://example.org/news/submissions-open-for-2027", "https://example.org/contact-us/writers-guidelines/",
+                    "https://example.org/2024/12/13/reopening-in-january/", "https://example.org/workshop-prize",
+                    "https://example.org/book-prize", "https://example.kr/%EA%B3%B5%EB%AA%A8/news", URL):
+            self.assertFalse(planner.non_call_page(url), url)
+        rows = [candidate(gap_id="gap_dl", predicate="deadline.closes_on", url="https://example.edu/academics/calendars/"),
+                candidate(gap_id="gap_rel2", owner_outlet_id="out_2", url="https://example.net/home", relevance=2),
+                # Same gap, two source pages: the non-call page loses even at better relevance.
+                candidate(gap_id="gap_two", owner_outlet_id="out_3", url="https://example.com/news/x", relevance=0),
+                candidate(gap_id="gap_two", owner_outlet_id="out_3", raw_id="raw_2", url="https://example.com/guidelines", relevance=1)]
+        p = planner.plan(export(*rows))
+        self.assertEqual([t["url"] for t in p["targets"]], ["https://example.com/guidelines", "https://example.net/home",
+                                                            "https://example.edu/academics/calendars/"])
+        self.assertEqual(p["reasons"]["demoted_non_call_page"], 1)
+        self.assertNotIn("demoted_non_call_page", planner.plan(export(candidate()))["reasons"])
+
     def test_shadow_excludes_soulbound_before_dns_and_legacy_score_versions(self):
         from pbdata.collect.shadow.policy import canonical_url
         with patch("socket.socket", side_effect=AssertionError("network")):

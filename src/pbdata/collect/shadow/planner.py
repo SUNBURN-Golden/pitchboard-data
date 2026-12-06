@@ -16,6 +16,43 @@ GAP_JSON_MAX = 64_000_000  # metadata-only; live service DBs already exceed the 
 PRIORITY = {p: i for i, p in enumerate(("fee.submission", "deadline.closes_on", "status.declared",
             "compensation.rate", "eligibility.region", "eligibility.statement", "rights.simultaneous"))}
 STATIC = {"fee.submission", "compensation.rate", "eligibility.region", "eligibility.statement", "rights.simultaneous"}
+# Page types that are never a writing call: admissions/academic calendars, FAQs, news/blog/event
+# posts, shop/product/book pages, open days. Shadow history through 2026-12-05: 0 of 45 successful
+# attempts on such URLs yielded any field (vs 29/189 elsewhere), and they drew 20 of 62 access
+# walls. Matched per path token/segment (or an admissions host); a strong call cue anywhere in the
+# path keeps the page in the normal tier. Demotion only reorders: such pages still run once
+# better candidates are exhausted.
+_NON_CALL_TOKENS = frozenset({
+    "admission", "admissions", "admissionandfees", "undergraduate", "faq", "faqs", "news", "newsroom", "blog", "blogs",
+    "article", "articles", "event", "events", "calendar", "calendars", "whats_on", "exhibit", "exhibits", "product",
+    "products", "shop", "store", "cart", "checkout", "stories", "alumni", "giving", "donate", "bursar", "president",
+    "academics"})
+# Whole path segments only (tokens like "book" or "open" are common in real call slugs).
+_NON_CALL_SEGMENTS = frozenset({"book", "books", "open-day", "open-days", "ways-to-pay", "payment-options",
+                                "new-students", "career-education"})
+_NON_CALL_HOST = re.compile(r"^(?:admissions?|admit|alumni|news|events|shop|store)\.", re.I)
+_STRONG_CALL_CUE = re.compile(r"submi|call-for|calls-for|open-call|writers?-guideline|contributors?-guideline|contest|"
+                              r"competition|reading-period|applications?-open|공모|모집|응모", re.I)
+
+
+def non_call_page(url):
+    """True when the URL path names a page type that is never a writing call."""
+    from urllib.parse import unquote, urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    path = unquote(parts.path)
+    if _STRONG_CALL_CUE.search(path):
+        return False
+    if _NON_CALL_HOST.match(parts.hostname or ""):
+        return True
+    for seg in path.casefold().split("/"):
+        if seg in _NON_CALL_SEGMENTS or seg.startswith("room-booking") or _NON_CALL_TOKENS.intersection(re.split(r"[-._]", seg)):
+            return True
+        if seg in _NON_CALL_TOKENS:  # e.g. "whats_on" keeps its underscore
+            return True
+    return False
 
 
 def _read_regular(path, maximum, too_large):
@@ -251,7 +288,10 @@ def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=(), conf
             reasons[str(exc)] += 1
     # Pick one best related source per gap before URL deduplication. A successful
     # static page is already removed, so subsequent plans can inspect alternatives.
-    candidates.sort(key=lambda r: (r["shadow_attempted"], r.get("relevance", 2),
+    # Non-call page types (see ``non_call_page``) rank below every other page, both when
+    # picking a gap's source page and when ordering the batch.
+    demoted = {id(r) for r in candidates if non_call_page(r["url"]) or non_call_page(r["final_url"])}
+    candidates.sort(key=lambda r: (r["shadow_attempted"], id(r) in demoted, r.get("relevance", 2),
                                   r["shadow_last_attempt"], r["url"], r["raw_id"]))
     best = {}
     for r in candidates:
@@ -261,8 +301,12 @@ def plan(data, *, limit=None, history=(), config_hash=None, fetch_skips=(), conf
     # fee gaps on pages with a same-raw fee cue yielded a fee 4/47 times, but 0/96
     # on rules/recruitment or outlet-fallback pages, which had filled whole batches
     # ahead of 3k+ deadline gaps whose page carries a deadline cue (~19% yield).
+    if any(id(r) in demoted for r in candidates):
+        reasons["demoted_non_call_page"] = sum(id(r) in demoted for r in candidates)
+
     def tier(r):
-        return r.get("relevance", 2), PRIORITY[r["predicate"]], r["shadow_attempted"], -r.get("importance", .5)
+        return (id(r) in demoted, r.get("relevance", 2), PRIORITY[r["predicate"]], r["shadow_attempted"],
+                -r.get("importance", .5))
     ordered = []
     for priority in sorted({tier(r) for r in candidates}):
         outlets = defaultdict(deque)
