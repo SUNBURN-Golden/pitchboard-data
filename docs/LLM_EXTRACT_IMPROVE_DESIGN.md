@@ -153,7 +153,14 @@ JSON is supplied. Missing eligible URLs produce counts/reasons, not random fills
 ### Ordering, deduplication, and dispatch
 
 The native fee predicate is `fee.submission`; normalize only documented export
-aliases such as `submission_fee` to it. Order first by page `relevance` (0 same-raw
+aliases such as `submission_fee` to it. Before anything else, demote non-call page
+types (`planner.non_call_page`: admissions hosts/paths, FAQs, news/blog/article,
+event/calendar, product/shop/book, open days, president/academics; a strong call cue
+such as `submi`, `contest`, `competition`, `writers-guidelines`, `공모`, `모집` in the
+path keeps the page in the normal tier) below every other page, both when choosing a
+gap's source page and when ordering the batch; added 2026-12-07 after 0/45 successful
+attempts on such URLs yielded any field (29/189 elsewhere) and they drew 20/62 access
+walls. Demotion only reorders and is reported as `demoted_non_call_page`. Then order by page `relevance` (0 same-raw
 predicate cue, 1 rules/recruitment, 2 outlet fallback; added 2026-12-05 after fee
 gaps on relevance 1/2 pages yielded 0 fees in 96 shadow attempts), then within
 each relevance level order fee gaps first, then
