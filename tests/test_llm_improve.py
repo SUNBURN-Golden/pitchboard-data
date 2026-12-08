@@ -1058,3 +1058,30 @@ class OpenCallAuditTests(unittest.TestCase):
         _, reasons = self.run_oc(self.NC, "missing quote", "Some other text", rej)
         self.assertEqual(reasons["open_call"], "quote_not_found")
         self.assertEqual(rej["open_call"]["reason"], "quote_not_found")
+
+
+class ClosedSubjectTests(OpenCallAuditTests):
+    CL = dict(is_real_call=True, status="closed")
+    OP = dict(is_real_call=True, status="open")
+
+    def test_closed_with_subject_phrase_accepted(self):
+        for q in ("Submissions for print and online are currently closed.",
+                  "The NESFA Science Fiction & Fantasy Short Story Contest for 2026-2027 is now closed."):
+            rej = {}
+            fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+            self.assertIsNotNone(fields["open_call"], q)
+            self.assertNotIn("open_call", reasons)
+
+    def test_closed_without_closure_phrase_still_rejected(self):
+        for q in ("We’re generally open for submissions March 1 through May 1.",
+                  "Our 2024 competitions are open!", "The office is closed on Mondays."):
+            rej = {}
+            fields, reasons = self.run_oc(self.CL, q, q, rej)
+            self.assertIsNone(fields["open_call"], q)
+            self.assertEqual(reasons["open_call"], "unsupported_status")
+
+    def test_open_verdict_rejected_when_quote_says_closed(self):
+        q = "Submissions for our open reading period are currently closed."
+        rej = {}
+        fields, reasons = self.run_oc(self.OP, q, q, rej)
+        self.assertIsNone(fields["open_call"])

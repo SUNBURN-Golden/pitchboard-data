@@ -214,6 +214,14 @@ def validator(version):
     raise Stop("unsupported_schema")
 
 
+# Shadow-only closure phrasing the rules CLOSED_RE misses: a call noun as subject, then "is/are (now|currently) closed"
+# in the same sentence ("Submissions for print and online are currently closed.", "The ... Contest for 2026-2027 is now
+# closed."). Used only to ground an LLM "closed" verdict (and to make an LLM "open" verdict stricter); the live rules
+# profile is unchanged and any disagreement with rules still goes to review_conflicts.
+_LLM_CLOSED_SUBJECT = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period|contest|competition|prize|award|call)\b"
+                                 r"[^.!?\n]{0,80}?\b(?:is|are|has been|have been)\s+(?:now\s+|currently\s+)?closed\b", re.I)
+
+
 _SIM_EN_CUE = re.compile(r"simultaneous(?:ly)?|concurrent(?:ly)?|multiple submissions|submitted? (?:elsewhere|to (?:other|another|any other))|"
                          r"(?:under|for) consideration (?:elsewhere|by (?:any )?other|at (?:any )?other)|"
                          r"previously unpublished|not (?:been )?(?:under|submitted)", re.I)
@@ -270,7 +278,7 @@ def support_reason(field, value, quote, doc, as_of):
         return None
     if field == "open_call":
         status = value["status"]
-        negative = prof.CLOSED_RE.search(quote) or re.search(r"\bnot\b.{0,25}\b(open|accepting)\b", quote, re.I)
+        negative = prof.CLOSED_RE.search(quote) or _LLM_CLOSED_SUBJECT.search(quote) or re.search(r"\bnot\b.{0,25}\b(open|accepting)\b", quote, re.I)
         if status != "not_call" and prof.non_writing(quote, prof.writing_submission_context(doc)):
             return "unsupported_status"
         if status == "open":
