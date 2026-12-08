@@ -25,16 +25,39 @@ def site_pages(svc, outlet_id: str):
         "AND r.rowid IN (SELECT max(rowid) FROM pb_raw_ref GROUP BY url)", (outlet_id,)).fetchall()
 
 
+def inspected_twin(svc: sqlite3.Connection, page) -> Optional[str]:
+    """Raw whose labels/cues describe this page, when the page's own raw row carries none.
+
+    An unchanged refetch stores no labels or extractions (the executor extracts only changed content), so the newest
+    row of a stable page is unlabeled and used to read as "never inspected" -> every gap on its site stayed
+    not_extracted forever (12-08: 2,257 of 5,138 latest ok pages; not_extracted gaps 350 -> 426 in four days while
+    resolution stayed flat). The earlier row of the same source and identical text, extracted by the same executor
+    version and labeled by the current labeler, holds exactly what a re-extraction would produce."""
+    if page["change_state"] != "unchanged" or not page["text_hash"]:
+        return None
+    if svc.execute("SELECT 1 FROM pb_label WHERE raw_id=? LIMIT 1", (page["raw_id"],)).fetchone():
+        return None
+    twin = svc.execute(
+        "SELECT p.raw_id FROM pb_raw_ref p WHERE p.source_id=? AND p.text_hash=? AND p.outcome='ok' AND p.extractor_version IS ? "
+        "AND p.rowid<(SELECT rowid FROM pb_raw_ref WHERE raw_id=?) "
+        "AND EXISTS (SELECT 1 FROM pb_label l WHERE l.raw_id=p.raw_id AND l.labeler_version=?) ORDER BY p.rowid DESC LIMIT 1",
+        (page["source_id"], page["text_hash"], page["extractor_version"], page["raw_id"], prof.LABELER_VERSION)).fetchone()
+    return twin[0] if twin else None
+
+
 def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: str) -> Dict[str, int]:
     counts = {"open": 0, "filled": 0, "closed_absent": 0, "blocked": 0}
     pages = site_pages(svc, outlet_id)
     ok_pages = [p for p in pages if p["outcome"] == "ok"]
     denied = [p for p in pages if p["outcome"] in DENIAL]
     relevant_ok = []
+    inspected_raw_ids = []          # raws whose cues count: the page's own row, or the identical-content row that was extracted
     for p in ok_pages:
-        labs = {l["label"]: l for l in svc.execute("SELECT * FROM pb_label WHERE raw_id=?", (p["raw_id"],))}
+        twin = inspected_twin(svc, p)
+        labs = {l["label"]: l for l in svc.execute("SELECT * FROM pb_label WHERE raw_id=?", (twin or p["raw_id"],))}
         if ("rules" in labs) or ("recruitment" in labs and labs["recruitment"]["status"] not in ("stale_prior_year", "results_not_call", "past_deadline", "not_writing_call")):
             relevant_ok.append(p)
+            inspected_raw_ids.append(twin or p["raw_id"])
     calls = svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status IN ('announced','open','extended','standing')", (outlet_id,)).fetchall()
     for pred, (stype, importance) in prof.REQUIRED.items():
         if stype == "call":
@@ -57,7 +80,7 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
                     (f["conflict_group_id"],)).fetchone() for f in live):
                 cls = "conflict"
             else:
-                raw_ids = [p["raw_id"] for p in relevant_ok]
+                raw_ids = inspected_raw_ids
                 cue = False
                 if raw_ids:
                     q = ",".join("?" * len(raw_ids))
