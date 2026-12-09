@@ -476,6 +476,12 @@ def enqueue_refresh(ctx: Ctx, limit: Optional[int] = None, horizon_hours: Option
 RETRY_ERROR_CLASSES = ("URLError", "RemoteDisconnected", "robots_unreachable", "ConnectionResetError",
                        "ConnectionRefusedError", "ConnectionAbortedError", "TimeoutError", "OSError", "IncompleteRead")
 RETRY_MAX_FAILURES = 3          # give up after this many transient failures (with no success) per URL
+# A host that answered 429 is halted for 6h and every fetch queued behind it is recorded as denied_http/host_halted:*
+# without a request leaving the box. 12-10: 201 of 293 never-fetched sources were coffeehousepress.org URLs halted by one
+# 429 on 11-27 (854 raws in one second), classed permanent and never retried. A 429 and a halted-host skip are temporary:
+# retried after the usual backoff (the halt itself is still honoured by the fetcher). A skip made no request, so it does
+# not use up the failure budget; it has its own cap so a host that keeps halting is not queued forever.
+RETRY_MAX_HALTED_SKIPS = 6
 RETRY_BACKOFF_HOURS = 24        # wait 24h after the 1st failure, 48h after the 2nd
 RETRY_PRIORITY = 0.4            # above discovery/backfill work (<= ~0.37 in practice), below live-call refresh (1.0)
 
@@ -487,7 +493,9 @@ def retry_candidates(svc: sqlite3.Connection, now: str) -> List[dict]:
     rows = svc.execute(
         "SELECT r.url, r.source_id, max(r.depth) AS depth, count(*) AS failures, max(r.fetched_at) AS last, "
         "sum(CASE WHEN r.outcome IN ('timeout','server_error') OR (r.outcome='error' AND r.error_class IN (%s)) "
-        "THEN 0 ELSE 1 END) AS permanent "
+        "OR (r.outcome='denied_http' AND (r.error_class='http_429' OR r.error_class LIKE 'host_halted:%%')) "
+        "THEN 0 ELSE 1 END) AS permanent, "
+        "sum(CASE WHEN r.outcome='denied_http' AND r.error_class LIKE 'host_halted:%%' THEN 1 ELSE 0 END) AS skips "
         "FROM pb_raw_ref r JOIN pb_source s USING(source_id) "
         "WHERE s.retired_reason IS NULL AND s.deprioritized_reason IS NULL AND s.last_success_at IS NULL AND s.source_type<>'manual_clip' "
         "AND s.permission IN ('allowed_public','allowed_conditional') "
@@ -497,9 +505,10 @@ def retry_candidates(svc: sqlite3.Connection, now: str) -> List[dict]:
     t_now = timeutil.parse_iso(now)
     out = []
     for r in rows:
-        if r["permanent"] or r["failures"] >= RETRY_MAX_FAILURES:
+        real = r["failures"] - r["skips"]
+        if r["permanent"] or real >= RETRY_MAX_FAILURES or r["skips"] >= RETRY_MAX_HALTED_SKIPS:
             continue
-        due = timeutil.parse_iso(r["last"]) + dt.timedelta(hours=RETRY_BACKOFF_HOURS * 2 ** (r["failures"] - 1))
+        due = timeutil.parse_iso(r["last"]) + dt.timedelta(hours=RETRY_BACKOFF_HOURS * 2 ** max(real - 1, 0))
         if due <= t_now:
             out.append({"url": r["url"], "source_id": r["source_id"], "depth": r["depth"], "failures": r["failures"], "last": r["last"]})
     return out
