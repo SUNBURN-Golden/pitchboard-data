@@ -94,6 +94,24 @@ class RetryTransientFirstFetchTests(unittest.TestCase):
         self.fail(self.page("r"), outcome="error", error_class="robots_unreachable")
         self.assertEqual(sorted(r["url"].rsplit("/", 1)[1] for r in collector.retry_candidates(self.svc, RNOW)), ["r", "s", "t"])
 
+    def test_429_and_halted_host_skips_are_transient(self):
+        self.fail(self.page("rate"), outcome="denied_http", error_class="http_429")
+        self.fail(self.page("halt"), outcome="denied_http", error_class="host_halted:http_429")
+        self.fail(self.page("forbidden"), outcome="denied_http", error_class="http_403")
+        self.assertEqual(sorted(r["url"].rsplit("/", 1)[1] for r in collector.retry_candidates(self.svc, RNOW)), ["halt", "rate"])
+
+    def test_halted_skips_do_not_use_the_failure_budget_but_have_their_own_cap(self):
+        skip = dict(outcome="denied_http", error_class="host_halted:http_429")
+        a = self.page("a")
+        for d in ("2026-11-01", "2026-11-05", "2026-11-10", "2026-11-15"):     # 4 skips, still retryable
+            self.fail(a, fetched_at=d + "T00:00:00Z", **skip)
+        b = self.page("b")
+        for d in range(1, 7):                                                  # 6 skips: give up
+            self.fail(b, fetched_at="2026-11-%02dT00:00:00Z" % d, **skip)
+        c = self.page("c")
+        self.fail(c, fetched_at="2026-11-25T12:00:00Z", **skip)                 # 12h ago < 24h backoff
+        self.assertEqual([r["url"].rsplit("/", 1)[1] for r in collector.retry_candidates(self.svc, RNOW)], ["a"])
+
     def test_limit_env_caps_enqueued_retries(self):
         for n in range(5):
             self.fail(self.page("p%d" % n))
