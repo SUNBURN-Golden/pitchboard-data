@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import urllib.robotparser
 from typing import Dict, Optional, Tuple
-from urllib.parse import unquote, unquote_plus, urljoin, urlparse, urlunparse
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlparse, urlunparse
 
 from ..ids import sha256_hex
 from . import egress
@@ -69,6 +69,21 @@ def registered_domain(host: str) -> str:
 def origin_of(url: str) -> str:
     p = urlparse(url)
     return "%s://%s" % (p.scheme or "https", p.netloc.lower())
+
+
+def request_safe_url(url: str) -> str:
+    """Percent-encode spaces, control characters and non-ASCII in the path/query of a request URL.
+
+    A link like ``/pdf/Registration Form - 2026.pdf`` made http.client raise InvalidURL, so the job was retried to
+    death (and re-enqueued every few days). Existing ``%XX`` escapes and reserved characters are left alone.
+    """
+    p = urlparse(url)
+    keep = "/%:@!$&'()*+,;=~-._"
+    path = quote(p.path, safe=keep)
+    query = quote(p.query, safe=keep + "?")
+    if path == p.path and query == p.query:
+        return url
+    return urlunparse((p.scheme, p.netloc, path, p.params, query, p.fragment))
 
 
 def normalize_url(url: str) -> str:
@@ -261,7 +276,7 @@ class Fetcher:
     def _raw_get(self, url: str, accept: str, max_bytes: int, timeout: float = 10.0):
         if self.proxy is False or self.opener is None:
             raise OSError("invalid_proxy")
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept, "Accept-Language": "en,ko;q=0.8"})
+        req = urllib.request.Request(request_safe_url(url), headers={"User-Agent": USER_AGENT, "Accept": accept, "Accept-Language": "en,ko;q=0.8"})
         self.requests += 1
         try:
             resp = self.opener.open(req, timeout=timeout)
