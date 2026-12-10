@@ -65,10 +65,22 @@ class RetryTransientFirstFetchTests(unittest.TestCase):
         self.fail(third, fetched_at="2026-11-20T00:00:00Z")
         self.fail(third, fetched_at="2026-11-23T00:00:00Z")             # 2nd failure 72h ago >= 48h
         dead = self.page("dead")
-        for d in ("2026-11-01", "2026-11-05", "2026-11-10"):
+        for d in ("2026-10-01", "2026-10-05", "2026-10-10", "2026-10-20"):     # 4 failures: cool-off retry used up
             self.fail(dead, fetched_at=d + "T00:00:00Z")
         urls = [r["url"] for r in collector.retry_candidates(self.svc, RNOW)]
         self.assertEqual(urls, ["https://retry.example/third"])
+
+    def test_exhausted_urls_get_one_cooloff_retry_after_a_week(self):
+        recent = self.page("recent")
+        stale = self.page("stale")
+        spent = self.page("spent")
+        for sid, days in ((recent, ("2026-11-20", "2026-11-22", "2026-11-25")),
+                          (stale, ("2026-11-01", "2026-11-05", "2026-11-10")),
+                          (spent, ("2026-11-01", "2026-11-05", "2026-11-10", "2026-11-18"))):
+            for d in days:
+                self.fail(sid, fetched_at=d + "T00:00:00Z")
+        urls = [r["url"].rsplit("/", 1)[1] for r in collector.retry_candidates(self.svc, RNOW)]
+        self.assertEqual(urls, ["stale"])               # recent: 1 day < 7d cool-off; spent: 4th failure, final
 
     def test_deterministic_failures_and_fetched_sources_are_not_retried(self):
         for name, outcome, cls in (("robots", "denied_robots", "disallow"), ("gone", "not_found", "http_404"),

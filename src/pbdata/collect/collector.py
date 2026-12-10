@@ -475,7 +475,12 @@ def enqueue_refresh(ctx: Ctx, limit: Optional[int] = None, horizon_hours: Option
 # disallow, 4xx, login walls, challenges, binary media, encoding bugs) are not retried.
 RETRY_ERROR_CLASSES = ("URLError", "RemoteDisconnected", "robots_unreachable", "ConnectionResetError",
                        "ConnectionRefusedError", "ConnectionAbortedError", "TimeoutError", "OSError", "IncompleteRead")
-RETRY_MAX_FAILURES = 3          # give up after this many transient failures (with no success) per URL
+RETRY_MAX_FAILURES = 3          # after this many transient failures the 24h/48h backoff ladder is used up ...
+# ... but three failures inside a week (the 11-20..11-30 proxy outages, a host's own bad days) say nothing about the page
+# next month: 12-11, 39 never-fetched URLs on hosts that answer fine today (ncte.org, dublinliteraryaward.ie, kent.edu)
+# were stuck at 3 transient failures forever. One cool-off retry after RETRY_COOLOFF_HOURS, then give up for good.
+RETRY_COOLOFF_HOURS = 24 * 7
+RETRY_MAX_FAILURES_TOTAL = RETRY_MAX_FAILURES + 1
 # A host that answered 429 is halted for 6h and every fetch queued behind it is recorded as denied_http/host_halted:*
 # without a request leaving the box. 12-10: 201 of 293 never-fetched sources were coffeehousepress.org URLs halted by one
 # 429 on 11-27 (854 raws in one second), classed permanent and never retried. A 429 and a halted-host skip are temporary:
@@ -506,9 +511,10 @@ def retry_candidates(svc: sqlite3.Connection, now: str) -> List[dict]:
     out = []
     for r in rows:
         real = r["failures"] - r["skips"]
-        if r["permanent"] or real >= RETRY_MAX_FAILURES or r["skips"] >= RETRY_MAX_HALTED_SKIPS:
+        if r["permanent"] or real >= RETRY_MAX_FAILURES_TOTAL or r["skips"] >= RETRY_MAX_HALTED_SKIPS:
             continue
-        due = timeutil.parse_iso(r["last"]) + dt.timedelta(hours=RETRY_BACKOFF_HOURS * 2 ** max(real - 1, 0))
+        hours = RETRY_COOLOFF_HOURS if real >= RETRY_MAX_FAILURES else RETRY_BACKOFF_HOURS * 2 ** max(real - 1, 0)
+        due = timeutil.parse_iso(r["last"]) + dt.timedelta(hours=hours)
         if due <= t_now:
             out.append({"url": r["url"], "source_id": r["source_id"], "depth": r["depth"], "failures": r["failures"], "last": r["last"]})
     return out
