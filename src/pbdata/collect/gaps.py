@@ -45,8 +45,39 @@ def inspected_twin(svc: sqlite3.Connection, page) -> Optional[str]:
     return twin[0] if twin else None
 
 
+DEAD_STATUS = ("closed", "cancelled", "superseded", "archived")
+NA_PREFIX = "n/a:"
+
+
+def retire_inapplicable(svc: sqlite3.Connection, outlet_id: str, now: str) -> int:
+    """Close open gaps that can never be filled because the field does not apply, and re-open them if that changes.
+
+    A standing call has no deadline and a closed/cancelled/superseded/archived call is not worth completing, yet their
+    gaps stayed open and kept being re-queued by gap_fill (12-13: 16 such gaps carried 6,651 attempts; one standing
+    call's deadline gap was tried 2,871 times). Closed here as 'closed_absent' with an n/a note; a status change back
+    to an applicable state re-opens the gap."""
+    n = 0
+    with transaction(svc):
+        for c in svc.execute("SELECT call_id, status FROM pb_call_edition WHERE outlet_id=?", (outlet_id,)).fetchall():
+            na_preds = None
+            if c["status"] in DEAD_STATUS:
+                na_preds = set(prof.REQUIRED)
+            elif c["status"] == "standing":
+                na_preds = {"deadline.closes_on"}
+            for g in svc.execute("SELECT gap_id, predicate, state, note FROM pb_gap WHERE subject_id=?", (c["call_id"],)).fetchall():
+                if na_preds is not None and g["predicate"] in na_preds:
+                    if g["state"] == "open":
+                        svc.execute("UPDATE pb_gap SET state='closed_absent', resolved_at=?, note=? WHERE gap_id=?",
+                                    (now, "%s %s call" % (NA_PREFIX, c["status"]), g["gap_id"]))
+                        n += 1
+                elif g["state"] == "closed_absent" and (g["note"] or "").startswith(NA_PREFIX):
+                    svc.execute("UPDATE pb_gap SET state='open', resolved_at=NULL, note='' WHERE gap_id=?", (g["gap_id"],))
+    return n
+
+
 def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: str) -> Dict[str, int]:
     counts = {"open": 0, "filled": 0, "closed_absent": 0, "blocked": 0}
+    retire_inapplicable(svc, outlet_id, now)
     pages = site_pages(svc, outlet_id)
     ok_pages = [p for p in pages if p["outcome"] == "ok"]
     denied = [p for p in pages if p["outcome"] in DENIAL]
@@ -59,12 +90,15 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
             relevant_ok.append(p)
             inspected_raw_ids.append(twin or p["raw_id"])
     calls = svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status IN ('announced','open','extended','standing')", (outlet_id,)).fetchall()
+    standing = {r[0] for r in svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status='standing'", (outlet_id,))}
     for pred, (stype, importance) in prof.REQUIRED.items():
         if stype == "call":
             subjects = [("call", c["call_id"]) for c in calls] or [("outlet", outlet_id)]
         else:
             subjects = [("outlet", outlet_id)]
         for st, sid in subjects:
+            if pred == "deadline.closes_on" and st == "call" and sid in standing:
+                continue            # a standing call has no deadline to find
             live = _live(svc, sid, pred)
             good = [f for f in live if f["value_state"] in ("stated", "explicitly_none")]
             gap = svc.execute("SELECT * FROM pb_gap WHERE subject_id=? AND predicate=? AND scope_ref='unspecified'", (sid, pred)).fetchone()
