@@ -545,6 +545,39 @@ def enqueue_retries(ctx: Ctx, limit: Optional[int] = None) -> int:
     return n
 
 
+FIRST_FETCH_PRIORITY = 0.4      # same band as retries: ahead of discovery/backfill work, below live-call refresh
+
+
+def never_attempted_site_roots(svc: sqlite3.Connection) -> List[dict]:
+    """Registered site entry URLs that have no raw fetch row at all (retry_candidates only sees sources that failed once).
+
+    Their pages were crawled through child sources, so the site root itself stayed in sources_never_fetched forever
+    (19 of 66 on 12-13: kenyonreview.org, poets.org, hdmh.co.kr ...). One row per source, oldest registration first."""
+    rows = svc.execute(
+        "SELECT s.source_id, s.canonical_url AS url, ss.source_id AS site_source_id FROM pb_source s "
+        "JOIN pb_source_site ss ON ss.source_id=s.source_id "
+        "WHERE s.retired_reason IS NULL AND s.deprioritized_reason IS NULL AND s.last_success_at IS NULL AND s.source_type<>'manual_clip' "
+        "AND s.permission IN ('allowed_public','allowed_conditional') "
+        "AND NOT EXISTS (SELECT 1 FROM pb_raw_ref r WHERE r.source_id=s.source_id) "
+        "GROUP BY s.source_id ORDER BY s.source_id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def enqueue_first_fetches(ctx: Ctx, limit: Optional[int] = None) -> int:
+    """Queue one first fetch per never-attempted site root. The fetcher still obeys robots.txt and every denial."""
+    if limit is None:
+        limit = int(os.environ.get("PB_FIRST_FETCH_LIMIT", "50"))
+    n = 0
+    for r in never_attempted_site_roots(ctx.svc):
+        if n >= limit:
+            break
+        if scheduler.enqueue(ctx.infra, "fetch_page", "freshness",
+                             {"url": r["url"], "site_source_id": r["site_source_id"], "depth": 0, "via": "first"},
+                             "first|%s" % r["url"], FIRST_FETCH_PRIORITY, ctx.clock(), depth=0):
+            n += 1
+    return n
+
+
 # Discovery candidates whose trial crawl failed transiently. trial_crawl ends an evaluation on the entry page's
 # first fetch: robots.txt unreachable through the proxy, a URLError, a timeout or a 5xx (also on robots.txt) made the
 # candidate deprioritized/rejected for good. 11-29: 354 of 1,076 evaluated candidates sat there, 65 of the 205
