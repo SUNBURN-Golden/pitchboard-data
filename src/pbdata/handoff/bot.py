@@ -1,10 +1,10 @@
 """Read-only source selection, proxy-only fetching, and LLM batch publication.
 
-The extraction provider is Codex (GPT-6.2-Sol, reasoning effort high) through the same tool-less ``codex exec``
-call the shadow job uses (PR #62). The prompt, request messages, grounding checks and the batch/item schema are
-unchanged; each item and run records the provider and model. The former Qwen path is kept only as an explicit
-``--provider qwen`` option (not a fallback). Folder and file names (handoff/qwen, config/qwen_bot.json,
-scripts/qwen_bot.sh, item key "qwen") are kept so the daemon, replay, cron and existing batches keep working.
+The extraction provider is Qwen (qwen4-max-preview) through the allowlisted token-plan endpoint. Owner order
+2026-12-14 01:50 KST: Pitchboard uses Qwen only and never Codex; there is no Codex provider or fallback. The prompt,
+request messages, grounding checks and the batch/item schema are unchanged; each item and run records the provider
+and model. Folder and file names (handoff/qwen, config/qwen_bot.json, scripts/qwen_bot.sh, item key "qwen") are kept
+so the daemon, replay, cron and existing batches keep working.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +22,7 @@ from pbdata import db, timeutil
 from pbdata.collect import egress
 from pbdata.collect.net import junk_page_url, off_topic_page_url
 from pbdata.collect.parse import Doc
-from pbdata.collect.shadow import codex, common, policy, runner, schema
+from pbdata.collect.shadow import common, policy, runner, schema
 from pbdata.model import EMAIL_RE, PHONE_RE
 
 from . import batch, status
@@ -32,23 +32,17 @@ BLOCK_STATUSES = {401, 402, 403, 429, 451}
 BLOCK_CODES = {"access_wall", "blocked_host", "blocked_network", "host_halted"}
 FETCH_CODES = BLOCK_CODES | {"denied_robots", "invalid_robots", "denied_http", "unsupported_content", "empty_page",
                              "bad_url", "redirect_limit", "invalid_transport_body", "fetch_error"}
-PROVIDER = "codex"
+PROVIDER = "qwen"
 # provider -> (transport, requested model, key loader or None, reasoning effort)
 PROVIDERS = {
-    "codex": (codex.codex_provider, codex.CODEX_MODEL, None, codex.CODEX_EFFORT),
-    # Dead option kept for reference; never used as a fallback.
     "qwen": (runner.qwen_provider, schema.QWEN_MODEL, common.load_qwen_key, None),
 }
-# Codex at effort high takes ~10-60 s per page, so a run is bounded in time (the bot holds the daily and collector
-# locks while it runs) and extracts with a few parallel Codex turns. Unvisited targets are picked up next run,
-# most urgent first.
-# 2026-11-30 Codex budget mode: the box's Codex plan quota is shared by every bot and resets weekly
-# (next reset 2026-12-06 09:27 KST); DeepSeek has no balance. Until the reset the bot runs once a day (18:00) with a
-# small run and a daily call cap. Restore after the reset: 3 h / 4 workers / no daily cap (None), see
-# docs/qwen_handoff.md "Codex budget mode".
-DEFAULT_TIME_BUDGET_SECONDS = 60 * 60
-DEFAULT_WORKERS = 2
-DEFAULT_DAILY_LLM_CALLS = 60
+# A run is bounded in time (the bot holds the daily and collector locks while it runs) and extracts with a few
+# parallel Qwen calls. Unvisited targets are picked up next run, most urgent first. The Codex-era budget mode
+# (1 h / 2 workers / 60 calls a day) ended with the 2026-12-14 owner order; see docs/qwen_handoff.md.
+DEFAULT_TIME_BUDGET_SECONDS = 3 * 60 * 60
+DEFAULT_WORKERS = 4
+DEFAULT_DAILY_LLM_CALLS = None
 DEFAULT_LOCK_WAIT_SECONDS = 30 * 60
 _BUDGET_LOCK = threading.Lock()
 
@@ -165,10 +159,9 @@ def extract(doc, as_of, caps, key, transport, budget, item, clock=timeutil.utcno
     if batch.exceeds(budget["llm_calls"] + 1, max_calls):
         item.update(outcome="skipped_cap", error_code="llm_cap")
         return
-    # Codex gets the same messages as every other provider; only Qwen needs its own model/thinking fields.
     leaked = (lambda value: key in common.dumps(value)) if key else (lambda value: False)
     try:
-        body = schema.request_body(doc, as_of, caps, provider="qwen" if provider == "qwen" else "deepseek")
+        body = schema.request_body(doc, as_of, caps, provider="qwen")
         for repair in (False, True):
             if leaked(body):
                 raise common.Stop("credential_in_response" if repair else "credential_in_request")
@@ -214,7 +207,7 @@ def extract(doc, as_of, caps, key, transport, budget, item, clock=timeutil.utcno
         code = str(exc)
         item.update(outcome="llm_error", error_code=code if code in runner.RECORD_STOPS else "provider_error")
         if code == "provider_quota":
-            # The shared Codex plan hit its usage limit: stop the batch (same rule as the shadow job, PR #73) instead
+            # The provider plan hit its usage limit: stop the batch (same rule as the shadow job, PR #73) instead
             # of fetching thousands more pages that cannot be extracted.
             with _BUDGET_LOCK:
                 budget["stopped"] = "provider_quota"
@@ -348,7 +341,7 @@ def collect_run(root, folder, config, fetcher_factory, transport, key_loader, cl
     if daily_llm_calls is not None:
         remaining = max(0, int(daily_llm_calls) - calls_today(folder, started))
         if remaining == 0:
-            # Today's Codex call budget is spent: no fetching, no batch.
+            # Today's LLM call budget is spent: no fetching, no batch.
             record.update(outcome="daily_cap", stopped="daily_cap")
             return
         per_run = caps.get("max_llm_calls_per_run")

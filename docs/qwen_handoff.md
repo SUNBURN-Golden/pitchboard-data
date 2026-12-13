@@ -1,70 +1,73 @@
-# Pitchboard handoff bot (Codex) and daemon
+# Pitchboard handoff bot (Qwen) and daemon
 
-> Provider change 2026-11-28: the bot no longer calls Qwen. Extraction runs on
-> Codex `gpt-6.2-sol` at reasoning effort `high`, through the same tool-less
-> `codex exec` call the DeepSeek shadow uses as its fallback
-> (`src/pbdata/collect/shadow/codex.py`, PR #62). Prompt, request messages,
-> grounding checks and the batch/item format are unchanged. Every item records
-> `provider`, `model`, `reasoning_effort` and `returned_model`, every call
-> records `provider`, token usage and `seconds`, and each run record in
-> `usage.jsonl` carries `provider`, `model`, `reasoning_effort`,
-> `targets_total` and `stopped`. File and folder names (`handoff/qwen`,
-> `config/qwen_bot.json`, `scripts/qwen_bot.sh`, the item key `qwen`) are kept
-> for compatibility with the daemon, replay and existing batches. Qwen remains
-> only as an explicit `--provider qwen` option; it is never used as a fallback.
+> **Owner order 2026-12-14 01:50 KST (준태님): Pitchboard stops using Codex and
+> uses only Qwen.** The handoff bot's default and only provider is Qwen
+> (`qwen4-max-preview`, endpoint `token-plan.maas.qwencloudapi.com`, key loaded
+> with `common.load_qwen_key()` from `/home/box/.qwen/token_plan_key`, never
+> printed or committed). The Codex provider, the Codex fallback of the DeepSeek
+> shadow, the Codex dev-pipeline lanes and the Codex CLI runner were removed
+> (`src/pbdata/collect/shadow/codex.py` is gone; the DeepSeek balance check now
+> lives in `balance.py`). Cron runs `scripts/qwen_bot.sh --provider qwen` at
+> 11:00 and 18:00 KST. Defaults went back to the pre-Codex values: 3 h time
+> budget, 4 workers, no daily call cap (`--daily-llm-calls N` still sets one).
+> Prompt, request messages, grounding checks and the batch/item format are
+> unchanged. Every item records `provider`, `model` and `returned_model`, every
+> call records `provider`, token usage and `seconds`, and each run record in
+> `usage.jsonl` carries `provider`, `model`, `targets_total` and `stopped`.
+> File and folder names (`handoff/qwen`, `config/qwen_bot.json`,
+> `scripts/qwen_bot.sh`, the item key `qwen`) are unchanged.
+>
+> History: 2026-11-28 the bot moved from Qwen to Codex (PR #68); 2026-11-30
+> Codex budget mode (1 h, 2 workers, 60 calls a day, 18:00 only) until the
+> 2026-12-06 quota reset; 2026-12-14 back to Qwen only.
 
 The collection bot reads a temporary SQLite backup of the service DB. It
 selects active official sources and sources with live call deadlines, then
 fetches through Pitchboard's SOCKS5 egress and robots policy. It runs the
-deterministic rules and sends sanitized page text to Codex for a second
+deterministic rules and sends sanitized page text to Qwen for a second
 opinion. A published batch contains the page records and a checksummed
 manifest. The daemon re-runs the rules on the stored text, applies the verified
 results to the service DB, updates its projection, and rebuilds the site from a
 committed Git tree with the evidence-backed overlay.
 
-Codex runs with the box's Codex CLI login (`/home/box/.local/bin/codex`); no
-API key is read. Pages are fetched in priority order on one thread and
-extracted on `--workers` (default 2 in Codex budget mode, normally 4) parallel Codex turns. Because the bot
-holds the daily and collector locks while it runs, a run stops dispatching new
-pages after `--time-budget` seconds (default 1 h in Codex budget mode, normally 3 h; in-flight extractions
-finish, up to the 300 s Codex timeout). Unvisited targets are taken first in
-the next run. `--max-pages` and `--lock-wait` are available for test runs.
+Qwen is called over HTTPS with the key read from the token-plan key file.
+Pages are fetched in priority order on one thread and extracted on
+`--workers` (default 4) parallel Qwen calls. Because the bot holds the daily and
+collector locks while it runs, a run stops dispatching new pages after
+`--time-budget` seconds (default 3 h; in-flight extractions finish, up to the
+45 s request timeout). Unvisited targets are taken first in the next run.
+`--max-pages` and `--lock-wait` are available for test runs.
 The Cloudflare Pages API and alerts dispatch use direct egress. Page fetches
 require the SOCKS5 proxy.
 
 ## Schedule
 
-The box runs in Asia/Seoul. The bot normally runs at 11:00 and 18:00 KST; in
-Codex budget mode (below) it runs at 18:00 KST only. The handoff daemon runs at
+The box runs in Asia/Seoul. The bot runs at 11:00 and 18:00 KST. The handoff daemon runs at
 13:00 KST.
 
 These are the proposed cron entries for the box operator.
 
 ```cron
-# Pitchboard handoff bot (Codex gpt-6.2-sol high) / handoff daemon
-0 18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh # pb-qwen-bot (budget mode; normally 0 11,18)
+# Pitchboard handoff bot (Qwen only, owner order 2026-12-14) / handoff daemon
+0 11,18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh --provider qwen # pb-qwen-bot
 0 13 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/handoff_daemon.sh # pb-handoff-daemon
 ```
 
-## Codex budget mode (2026-11-30 until the 2026-12-06 09:27 KST quota reset)
+## Quota handling
 
-The Codex plan quota is weekly and shared by every bot on the box, and DeepSeek
-has no balance. Until the reset the bot:
+The bot stops the batch on the first `provider_quota` (a provider usage
+limit), like the shadow job (PR #73). The optional `--daily-llm-calls N` cap
+(counted from `handoff/qwen/usage.jsonl`) is off by default; when set and spent, a
+run records outcome `daily_cap` and fetches nothing. The Codex budget mode of
+2026-11-30 no longer applies.
 
-- runs once a day at 18:00 KST (cron `0 18`), 1 h time budget, 2 workers;
-- has a daily cap of 60 LLM calls per KST day across runs
-  (`--daily-llm-calls`, counted from `handoff/qwen/usage.jsonl`); when the
-  day's calls are spent a run records outcome `daily_cap` and fetches nothing;
-- stops the batch on the first `provider_quota` (Codex usage limit), like the
-  shadow job (PR #73). This guard stays after the reset.
+## DeepSeek shadow fallback
 
-Reasoning effort stays high: a bot call is ~13.7k input and ~140 output tokens,
-so lower effort would save almost nothing.
-
-Restore after the reset: in `src/pbdata/handoff/bot.py` set
-`DEFAULT_TIME_BUDGET_SECONDS = 3 * 60 * 60`, `DEFAULT_WORKERS = 4`,
-`DEFAULT_DAILY_LLM_CALLS = None` (or pass `--daily-llm-calls 0`), and put the
-cron line back to `0 11,18 * * *`.
+The DeepSeek shadow job (`scripts/llm_extract_shadow_*`) stays DeepSeek-first. When the
+DeepSeek balance check reports it unavailable, or a call returns HTTP 402 or a
+provider error, the same request goes to Qwen through `runner.qwen_provider`
+(`qwen_pricing` from the shadow config is used when present; without it usage
+is logged with an unknown cost). There is no Codex call.
 
 ## Paths and controls
 
@@ -82,7 +85,7 @@ the data root unless specified.
 | `handoff/qwen/inbox/` | Batches awaiting processing |
 | `handoff/qwen/processed/`, `handoff/qwen/failed/` | Batches with a terminal ledger entry |
 | `handoff/qwen/ledger.sqlite3` | One terminal state and outcome detail per batch |
-| `handoff/qwen/review/<batch_id>.json` | Rules agreement by field and advisory LLM (Codex) values and evidence |
+| `handoff/qwen/review/<batch_id>.json` | Rules agreement by field and advisory LLM (Qwen) values and evidence |
 | `handoff/site_overlay.json` | Accepted source checks and verified call deadlines with evidence IDs |
 | `exports/projection_latest.json` | Refreshed service search projection |
 | `backups/pitchboard_kg.pre-qwen-handoff-*.sqlite3` | Up to 14 pre-write service backups |

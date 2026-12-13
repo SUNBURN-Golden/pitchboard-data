@@ -95,15 +95,19 @@ class QwenFallbackTests(Harness):
         self.assertEqual(len(self.calls), 1)
 
     def test_returned_qwen_alias_is_accepted(self):
-        def qwen(*_):
-            raw = qwen_completion()
-            raw["model"] = "qwen4.0-max-preview"
-            return raw
+        for alias in ("qwen4.0-max-preview", "qwen4-max"):  # "qwen4-max" is what the live endpoint returns (2026-12-14)
+            with self.subTest(alias=alias):
+                self.root = self.base / alias
 
-        result = self.fallback(qwen=qwen)
-        self.assertEqual(result["outcome"], "ok")
-        self.assertEqual(result["provider"], "qwen")
-        self.assertEqual(result["returned_model"], "qwen4.0-max-preview")
+                def qwen(*_):
+                    raw = qwen_completion()
+                    raw["model"] = alias
+                    return raw
+
+                result = self.fallback(url=URL + alias, qwen=qwen)
+                self.assertEqual(result["outcome"], "ok")
+                self.assertEqual(result["provider"], "qwen")
+                self.assertEqual(result["returned_model"], alias)
 
     def test_fallback_shapes_reach_jsonl_and_ledger_with_call_accounting(self):
         for i, (raw, outcome, shape, reasons, repaired) in enumerate(shape_cases()):
