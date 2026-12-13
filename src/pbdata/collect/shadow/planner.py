@@ -169,7 +169,7 @@ def recent_fetch_blocks(fetch_skips, day):
 # change what the model is asked or how answers are validated, so a prior
 # successful extraction stays "done" across e.g. a window extension.
 OPERATIONAL_CONFIG_KEYS = frozenset({
-    "enabled", "window_start_utc", "window_end_utc", "pricing", "qwen_pricing", "codex_pricing",
+    "enabled", "window_start_utc", "window_end_utc", "pricing", "qwen_pricing",
     "daily_call_cap", "daily_cost_cap_usd", "monetary_cap", "timeout_seconds"})
 
 

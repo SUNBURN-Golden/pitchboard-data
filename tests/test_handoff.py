@@ -19,7 +19,6 @@ import fixture_site
 from helpers import add_outlet, add_source, service
 from pbdata import db, timeutil
 from pbdata.collect.shadow import common, policy, schema
-from pbdata.collect.shadow.codex import CODEX_MODEL
 from pbdata.handoff import batch, bot, daemon, deploy, replay, site, status
 
 NOW = timeutil.parse_iso("2026-11-20T04:00:00Z")
@@ -28,7 +27,7 @@ SECRET = "qwen-fixture-key-should-never-be-persisted"
 
 
 def provider_response(fields):
-    return {"model": CODEX_MODEL, "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+    return {"model": schema.QWEN_MODEL, "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(fields)}}]}
 
 
@@ -46,6 +45,10 @@ class FakeFetcher:
 
 class HandoffTest(unittest.TestCase):
     def setUp(self):
+        # The default provider is Qwen: never read the box's real key in tests.
+        patcher = patch.dict(bot.PROVIDERS, {"qwen": (*bot.PROVIDERS["qwen"][:2], lambda: SECRET, None)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -293,25 +296,27 @@ class HandoffTest(unittest.TestCase):
         self.assertIsNone(manifest["estimated_cost_usd"])
         self.assertEqual(json.loads((self.folder / "usage.jsonl").read_bytes()), result)
 
-    def test_bot_runs_on_codex_and_records_provider_per_item(self):
+    def test_bot_defaults_to_qwen_and_records_provider_per_item(self):
+        self.assertEqual("qwen", bot.PROVIDER)
+        self.assertEqual(["qwen"], sorted(bot.PROVIDERS))
+        self.assertIsNone(bot.DEFAULT_DAILY_LLM_CALLS)
         with closing(db.connect(self.live)) as svc:
             for i in range(7):
-                add_source(svc, f"https://fixture.example/calls/codex-{i}", outlet=self.outlet_id)
+                add_source(svc, f"https://fixture.example/calls/qwen-{i}", outlet=self.outlet_id)
         fetcher = FakeFetcher()
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
-        # No key loader: Codex needs no API key.
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, clock=lambda: NOW, workers=3)
+                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, workers=3)
         self.assertEqual(("ok", 8, 8), (result["outcome"], result["pages_ok"], result["llm_calls"]))
-        self.assertEqual(("codex", CODEX_MODEL, "high"),
+        self.assertEqual(("qwen", schema.QWEN_MODEL, None),
                          (result["provider"], result["model"], result["reasoning_effort"]))
         path, data = next(batch.ready_batches(self.inbox))
         items = [json.loads(line) for line in data.splitlines()]
         self.assertEqual(fetcher.urls, [item["url"] for item in items])
         for item in items:
-            self.assertEqual(("codex", CODEX_MODEL, "high", CODEX_MODEL),
-                             (item["provider"], item["model"], item["reasoning_effort"], item["returned_model"]))
-            self.assertEqual(["codex"], [call["provider"] for call in item["calls"]])
+            self.assertEqual(("qwen", schema.QWEN_MODEL, schema.QWEN_MODEL),
+                             (item["provider"], item["model"], item["returned_model"]))
+            self.assertEqual(["qwen"], [call["provider"] for call in item["calls"]])
             self.assertEqual(dict.fromkeys(schema.FIELDS), item["qwen"])
 
     def test_bot_time_budget_and_max_pages(self):
@@ -364,9 +369,10 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(4, next_day["llm_calls"])
         self.assertEqual(4, bot.calls_today(self.folder, NOW))
 
-    def test_bot_budget_mode_defaults(self):
-        self.assertEqual((3600, 2, 60), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
-                                         bot.DEFAULT_DAILY_LLM_CALLS))
+    def test_bot_qwen_defaults_after_codex_budget_mode(self):
+        # Owner order 2026-12-14: Qwen only; the Codex-era budget mode (1 h / 2 workers / 60 calls) is over.
+        self.assertEqual((3 * 3600, 4, None), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
+                                               bot.DEFAULT_DAILY_LLM_CALLS))
 
     def test_default_daemon_consumes_more_than_ten_batches(self):
         for i in range(12):

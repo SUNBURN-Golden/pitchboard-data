@@ -38,9 +38,6 @@ without resource caps. `scripts/daemon_daily.sh` uses the defaults.
 
 ## Dev pipeline lanes (준태님 2026-11-03 12:55 KST)
 Stage model order lives in `config/dev_lanes.json` (primary first, then backups); `scripts/devpipe/run_stage.sh <stage> <log> <prompt>` tries them in order.
-design: Codex sol 6.2 xhigh → Qwen4-Max → DeepSeek flash → GLM → swe-2 · design review: DeepSeek flash → Qwen4-Max → Codex sol 6.2 xhigh → GLM → swe-2 ·
-build: Codex sol 6.2 xhigh → Qwen4-Max → DeepSeek flash → GLM → swe-2 · build review: GLM → Qwen4-Max → DeepSeek flash → Codex sol 6.2 xhigh → swe-2 ·
-review fix: DeepSeek flash → Qwen4-Max → Codex sol 6.2 xhigh → GLM → swe-2 · re-review: Devin automatic (adaptive) → Qwen4-Max → DeepSeek flash → Codex sol 6.2 xhigh → swe-2 ·
-audit every 10 PRs vs the original blueprint: Codex sol 6.2 xhigh → Qwen4-Max → GLM → swe-2.
+Owner order 2026-12-14 01:50 KST: no Codex lanes. Every stage starts with Qwen4-Max, then backups: design, build and review fix: Qwen4-Max → DeepSeek flash → GLM → swe-2 · design review: Qwen4-Max → DeepSeek flash → GLM → swe-2 · build review: Qwen4-Max → GLM → DeepSeek flash → swe-2 · re-review: Qwen4-Max → Devin automatic (adaptive) → DeepSeek flash → swe-2 · audit every 10 PRs: Qwen4-Max → GLM → swe-2.
 DeepSeek runs via Claude CLI on `https://api.deepseek.com/anthropic` (model `deepseek-flash`). Cron reads `DEEPSEEK_API_KEY` from `~/.config/pitchboard/env` (600, not in git).
-Qwen4-Max (`qwen4-max-preview`) is the first backup on every stage, via Claude CLI after sourcing `/workspace/qwen_env.sh` (key at `/home/box/.qwen/token_plan_key`, never logged or committed). Credit, rate-limit, quota, or auth failures fall through to the next lane.
+Qwen4-Max (`qwen4-max-preview`) is the primary on every stage, via Claude CLI after sourcing `/workspace/qwen_env.sh` (key at `/home/box/.qwen/token_plan_key`, never logged or committed). Credit, rate-limit, quota, or auth failures fall through to the next lane.

@@ -16,7 +16,7 @@ from .common import (CONFIG, Stop, call_usage, digest, dumps, load_config, load_
 from .policy import PolicyFetcher, canonical_url
 from .schema import VERSION, PROMPT_HASH, SCHEMA_HASH, SchemaRepairCandidate, repair_body, request_body, response
 from .state import State
-from .codex import BalanceGate, CODEX_EFFORT, CODEX_MODEL, codex_provider
+from .balance import BalanceGate
 from . import source_cache
 from ..net import NoRedirect
 from ..parse import PARSER_VERSION
@@ -27,7 +27,7 @@ ENDPOINT = "https://api.deepseek.com/chat/completions"
 QWEN_ENDPOINT = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions"
 ALLOWED_PROVIDER_HOSTS = frozenset({"api.deepseek.com", "token-plan.maas.qwencloudapi.com"})
 FALLBACK_CODES = frozenset({"provider_error", "provider_http_error"})
-# DeepSeek is blocked (no balance): run the same request through Codex instead of Qwen.
+# DeepSeek is blocked (no balance): run the same request through Qwen (owner order 2026-12-14: no Codex).
 UNAVAILABLE_CODES = frozenset({"provider_insufficient_balance"})
 REPAIR_SCHEMA_CODES = frozenset({"invalid_schema", "invalid_model_json", "duplicate_json_key", "invalid_json_number"})
 RECORD_STOPS = frozenset({
@@ -130,7 +130,7 @@ class ShadowRunner:
 
     def run(self, *, shadow_root, url=None, page=None, as_of=None, fetcher=None,
             transport=None, key_loader=None, fallback_transport=None, fallback_key_loader=None,
-            codex_transport=None, deepseek_available=None, extra_protected=(), target=None, digest_languages=(), batch_day=None):
+            deepseek_available=None, extra_protected=(), target=None, digest_languages=(), batch_day=None):
         """Disabled path has no side effects. A Page is accepted for cached eval only."""
         try:
             config = load_config(self.config_path, self.clock())
@@ -216,7 +216,6 @@ class ShadowRunner:
                 primary = transport or provider
                 # Custom transports stay primary-only unless a fallback is injected.
                 fb_transport = fallback_transport or (qwen_provider if transport is None else None)
-                cx_transport = codex_transport or (codex_provider if transport is None else None)
                 if deepseek_available is not None:
                     available = deepseek_available
                 elif transport is None:
@@ -232,26 +231,21 @@ class ShadowRunner:
                                   provider_calls=record["provider_calls"] + 1)
                     if phase == "fallback":
                         record.update(provider=provider_name, fallback_from=record["outcome"])
-                        if provider_name == "codex":
-                            record.update(provider_model=CODEX_MODEL, reasoning_effort=CODEX_EFFORT,
-                                          requested_model=CODEX_MODEL)
-                        elif provider_name == "qwen":
+                        if provider_name == "qwen":
                             record.update(provider_model=request_body(doc, as_of, config, provider="qwen")["model"])
                     elif phase == "repair":
                         record.update(repair_attempted=True, repair_outcome="provider_error")
                     telemetry = dict(call_usage(provider_name, None, None), phase=phase)
-                    if provider_name == "codex":
-                        telemetry.update(model=CODEX_MODEL, reasoning_effort=CODEX_EFFORT)
                     record["calls"].append(telemetry)
                     raw = send(request, credential, config["timeout_seconds"])
-                    rates = config.get({"qwen": "qwen_pricing", "codex": "codex_pricing"}.get(provider_name, "pricing"))
+                    rates = config.get({"qwen": "qwen_pricing"}.get(provider_name, "pricing"))
                     telemetry.update(call_usage(provider_name, raw, pricing_at(rates, dispatch)))
                     if any(secret in dumps(raw) for secret in secrets):
                         raise Stop("credential_in_response")
                     return raw
 
                 try:
-                    if available is not None and cx_transport is not None and not available(key):
+                    if available is not None and fb_transport is not None and not available(key):
                         # Balance check says DeepSeek is blocked: no DeepSeek call is made.
                         raise Stop("deepseek_unavailable")
                     dispatch = self._dispatch_time(config, day, now)
@@ -270,24 +264,8 @@ class ShadowRunner:
                     record["outcome"] = "provider_error"
                 if record["outcome"] == "provider_insufficient_balance" and available is self.balance_gate.available:
                     self.balance_gate.mark_unavailable()
-                if (record["outcome"] in UNAVAILABLE_CODES or record["outcome"] == "deepseek_unavailable") and cx_transport is not None:
-                    # Same prompt, same messages, same grounding checks; only the provider differs.
-                    try:
-                        dispatch = self._dispatch_time(config, day, now)
-                        raw = invoke(cx_transport, body, key, "codex", dispatch, phase="fallback")
-                        fields, reasons, usage = response(raw, doc, as_of, config, provider="codex",
-                                                          schema_shape=record["schema_shape"],
-                                                          rejected=record["rejected_candidates"])
-                        record.update(fields=fields, validation_reasons=reasons, usage=usage,
-                                      returned_model=raw["model"], outcome="ok")
-                    except Stop as exc:
-                        if record["fallback_from"] is not None:
-                            record["outcome"] = _stop_code(exc)
-                            if isinstance(exc, SchemaRepairCandidate):
-                                repair = (exc.prior, cx_transport, key, body)
-                    except Exception:
-                        record.update(outcome="provider_error", provider="codex")
-                elif record["outcome"] in FALLBACK_CODES and fb_transport is not None:
+                if ((record["outcome"] in FALLBACK_CODES or record["outcome"] in UNAVAILABLE_CODES
+                     or record["outcome"] == "deepseek_unavailable") and fb_transport is not None):
                     fb_key = ""
                     try:
                         fb_key = (fallback_key_loader or load_qwen_key)()
