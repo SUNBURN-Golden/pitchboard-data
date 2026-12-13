@@ -12,6 +12,7 @@ from .common import Stop, digest, dumps, loads, no_symlinks, secure_open, sqlite
 from .policy import canonical_url
 
 EXPORT_SCHEMA = "pb-shadow-gaps-1"
+DB_SNAPSHOT_MAX = 1_073_741_824  # live service DB passed 256 MB on 2026-12-10; read-only snapshot copy
 GAP_JSON_MAX = 64_000_000  # metadata-only; live service DBs already exceed the old 8 MiB cap
 PRIORITY = {p: i for i, p in enumerate(("fee.submission", "deadline.closes_on", "status.declared",
             "compensation.rate", "eligibility.region", "eligibility.statement", "rights.simultaneous"))}
@@ -114,9 +115,9 @@ def read_db(path, now):
             raise Stop("db_requires_export")
         return s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
     before = snapshot()
-    if before[1] > 256_000_000:
+    if before[1] > DB_SNAPSHOT_MAX:
         raise Stop("gap_input_too_large")
-    raw = _read_regular(path, 256_000_000, "gap_input_too_large")
+    raw = _read_regular(path, DB_SNAPSHOT_MAX, "gap_input_too_large")
     if snapshot() != before or raw[:16] != b"SQLite format 3\x00" or raw[18:20] != b"\x01\x01":
         raise Stop("db_requires_export")
     try:
@@ -371,7 +372,7 @@ def write_gap_export(service_db, output, now, *, tmp_dir=None, attempts=5):
                 if not source.exists():
                     continue
                 target = Path(str(snapshot) + suffix) if suffix else snapshot
-                raw = _read_regular(source, 256_000_000, "gap_input_too_large")
+                raw = _read_regular(source, DB_SNAPSHOT_MAX, "gap_input_too_large")
                 if suffix:
                     handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(handle, "wb") as fh:

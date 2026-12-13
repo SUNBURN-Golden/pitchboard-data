@@ -204,6 +204,15 @@ class InputSafetyTests(unittest.TestCase):
         c.commit(); c.close()
         self.assertFalse(planner.plan(planner.read_db(p, NOW))["targets"])
 
+    def test_db_size_limit_covers_grown_service_db(self):
+        # Live service DB grew past the old 256_000_000 cap (269 MB on 2026-12-13).
+        self.assertGreater(planner.DB_SNAPSHOT_MAX, 269_328_384 * 2)
+        p = self.tmp_path / "big.sqlite"
+        with open(p, "wb") as f:
+            f.truncate(planner.DB_SNAPSHOT_MAX + 1)
+        with self.assertRaisesRegex(common.Stop, "gap_input_too_large"):
+            planner.read_db(p, NOW)
+
     def test_db_sidecars_require_export(self):
         p = self.tmp_path / "fixture.sqlite"
         c = sqlite3.connect(p)
