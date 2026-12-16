@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 import fixture_site
 from helpers import add_outlet, add_source, service
 from pbdata import db, timeutil
-from pbdata.collect.shadow import common, policy, schema
+from pbdata.collect.shadow import common, policy, runner, schema
 from pbdata.handoff import batch, bot, daemon, deploy, replay, site, status
 
 NOW = timeutil.parse_iso("2026-11-20T04:00:00Z")
@@ -26,8 +26,8 @@ URL = "https://fixture.example/calls/2026-fall"
 SECRET = "qwen-fixture-key-should-never-be-persisted"
 
 
-def provider_response(fields):
-    return {"model": schema.QWEN_MODEL, "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+def provider_response(fields, model="deepseek-flash"):
+    return {"model": model, "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(fields)}}]}
 
 
@@ -45,8 +45,9 @@ class FakeFetcher:
 
 class HandoffTest(unittest.TestCase):
     def setUp(self):
-        # The default provider is Qwen: never read the box's real key in tests.
-        patcher = patch.dict(bot.PROVIDERS, {"qwen": (*bot.PROVIDERS["qwen"][:2], lambda: SECRET, None)})
+        # Never read the box's real provider keys in tests.
+        patcher = patch.dict(bot.PROVIDERS, {name: (*spec[:2], lambda: SECRET, None)
+                                            for name, spec in bot.PROVIDERS.items()})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
@@ -296,9 +297,12 @@ class HandoffTest(unittest.TestCase):
         self.assertIsNone(manifest["estimated_cost_usd"])
         self.assertEqual(json.loads((self.folder / "usage.jsonl").read_bytes()), result)
 
-    def test_bot_defaults_to_qwen_and_records_provider_per_item(self):
-        self.assertEqual("qwen", bot.PROVIDER)
-        self.assertEqual(["qwen"], sorted(bot.PROVIDERS))
+    def test_bot_defaults_to_deepseek_and_records_provider_per_item(self):
+        # Owner order 2026-12-16 11:50 KST: collection pipelines use DeepSeek.
+        self.assertEqual("deepseek", bot.PROVIDER)
+        self.assertEqual(["deepseek", "qwen"], sorted(bot.PROVIDERS))
+        self.assertIs(bot.PROVIDERS["deepseek"][0], runner.provider)
+        self.assertIs(common.load_key, bot.PROVIDERS["deepseek"][2].__globals__["common"].load_key)
         self.assertIsNone(bot.DEFAULT_DAILY_LLM_CALLS)
         with closing(db.connect(self.live)) as svc:
             for i in range(7):
@@ -308,15 +312,15 @@ class HandoffTest(unittest.TestCase):
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
                          transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, workers=3)
         self.assertEqual(("ok", 8, 8), (result["outcome"], result["pages_ok"], result["llm_calls"]))
-        self.assertEqual(("qwen", schema.QWEN_MODEL, None),
+        self.assertEqual(("deepseek", "deepseek-flash", None),
                          (result["provider"], result["model"], result["reasoning_effort"]))
         path, data = next(batch.ready_batches(self.inbox))
         items = [json.loads(line) for line in data.splitlines()]
         self.assertEqual(fetcher.urls, [item["url"] for item in items])
         for item in items:
-            self.assertEqual(("qwen", schema.QWEN_MODEL, schema.QWEN_MODEL),
+            self.assertEqual(("deepseek", "deepseek-flash", "deepseek-flash"),
                              (item["provider"], item["model"], item["returned_model"]))
-            self.assertEqual(["qwen"], [call["provider"] for call in item["calls"]])
+            self.assertEqual(["deepseek"], [call["provider"] for call in item["calls"]])
             self.assertEqual(dict.fromkeys(schema.FIELDS), item["qwen"])
 
     def test_bot_time_budget_and_max_pages(self):
@@ -368,6 +372,36 @@ class HandoffTest(unittest.TestCase):
                            daily_llm_calls=4)
         self.assertEqual(4, next_day["llm_calls"])
         self.assertEqual(4, bot.calls_today(self.folder, NOW))
+
+    def test_bot_explicit_qwen_provider_still_works(self):
+        transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS), model=schema.QWEN_MODEL))
+        result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                         transport=transport, clock=lambda: NOW, workers=1, provider="qwen")
+        self.assertEqual(("ok", "qwen", schema.QWEN_MODEL), (result["outcome"], result["provider"], result["model"]))
+        self.assertEqual(schema.QWEN_MODEL, transport.call_args.args[0]["model"])
+
+    def test_bot_deepseek_request_body_and_insufficient_balance_stop(self):
+        transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
+        bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                transport=transport, clock=lambda: NOW, workers=1)
+        body = transport.call_args.args[0]
+        self.assertEqual("deepseek-flash", body["model"])
+        self.assertNotIn("enable_thinking", body)
+        with closing(db.connect(self.live)) as svc:
+            for i in range(6):
+                add_source(svc, f"https://fixture.example/calls/balance-{i}", outlet=self.outlet_id)
+        transport = Mock(side_effect=common.Stop("provider_insufficient_balance"))
+        result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                         transport=transport, clock=lambda: NOW + dt.timedelta(days=1), workers=1)
+        self.assertEqual(("ok", "provider_insufficient_balance"), (result["outcome"], result["stopped"]))
+        self.assertLessEqual(transport.call_count, 2)
+
+    def test_bot_cli_accepts_deepseek_provider(self):
+        with patch.object(bot, "run", return_value={"outcome": "ok"}) as run:
+            self.assertEqual(0, bot.main(["--root", str(self.root), "--provider", "deepseek"]))
+        self.assertEqual("deepseek", run.call_args.kwargs["provider"])
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            bot.main(["--root", str(self.root), "--provider", "codex"])
 
     def test_bot_qwen_defaults_after_codex_budget_mode(self):
         # Owner order 2026-12-14: Qwen only; the Codex-era budget mode (1 h / 2 workers / 60 calls) is over.
