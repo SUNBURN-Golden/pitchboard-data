@@ -52,11 +52,17 @@ FIELD_CUES = {
     "policy.ai": re.compile(r"((?-i:\bAI\b)[- ]?(?:generated|written|assisted|created|tools?|content|writing|art|images?|use|policy|programs?)|"
                             r"(?:use of|using|by|with|from|used) (?-i:AI)\b|(?-i:\bAI\b) (?:to (?:generate|write|create)|(?:text |image |video )?generators?)|"
                             r"generative|artificial intelligence|large language model|chatgpt|생성형|인공지능|(?-i:AI)\s*(?:활용|사용|이용|정책|가이드))", re.I),
-    "eligibility.region": re.compile(r"(eligib|open to (?:writers|authors|poets|anyone|all|everyone|residents|citizens|entrants|submissions|international|those)|"
+    # 12-17: eligibility.region cues kept a gap not_extracted (never classified) even when they said nothing about
+    # region: bare "eligible"/"Eligibility"/"자격" headings (work or award eligibility), "worldwide" in unrelated prose,
+    # "from outside", and "(?:residents?) of" matching inside "President of". A region cue now needs a geographic sense.
+    "eligibility.region": re.compile(r"(open to (?:writers|authors|poets|anyone|all|everyone|residents|citizens|entrants|submissions|international|those)"
+                                     r"\s+(?:from\s+|in\s+)?(?:anywhere|any\s+country|all\s+countries|around\s+the\s+world|worldwide|across\s+the\s+(?:world|globe))|"
                                      r"open to [\w-]+ (?:writers|translators|poets|authors|applicants)|[\w-]+-based (?:writers|translators|poets|authors|applicants)|"
-                                     r"(?:residents?|citizens?|nationals?) of\b|(?-i:[A-Z][a-z]+) (?:citizens|residents|nationals)\b|resident in|\bresid(?:e|ing) (?:in|outside)\b|resident(?:s)? (?:only|outside)|"
+                                     r"\b(?:residents?|citizens?|nationals?) of\b|(?-i:[A-Z][a-z]+) (?:citizens|residents|nationals)\b|\bresident in\b|\bresid(?:e|ing) (?:in|outside)\b|\bresidents? (?:only|outside)\b|"
                                      r"international (?:submissions|entries|writers|authors|poets|entrants|applicants|contributors)|"
-                                     r"(?:from|living) (?:anywhere|outside|around the world|all over)|worldwide|자격|거주|국적)", re.I),
+                                     r"(?:from|living) (?:anywhere|around the world|all over)|\bwherever (?:you|they) (?:are|live)\b|"
+                                     r"\b(?:any|every|all) nationalit(?:y|ies)\b|regardless of (?:your |their )?(?:nationality|citizenship|country|location)|"
+                                     r"국적|거주|외국인|재외\s*(?:동포|국민|교민)|국내\s*외)", re.I),
 }
 # Where to look for a missing field on the same site (reverse search, site-internal).
 FIELD_HINTS = {
@@ -138,7 +144,9 @@ SIM_OK = re.compile(r"simultaneous (submissions?|submitting)[^.\n]{0,40}?(are |i
 SIM_NO = re.compile(r"(no simultaneous (submissions?|submitting)|do(es)? not (accept|consider|allow) simultaneous|please do not submit simultaneously|simultaneous submissions? (are )?(not|aren't)|(?:이중|동시|중복)\s*투고\s*(금지|불가)|중복\s*투고\s*(금지|불가))", re.I)
 AI_NO = re.compile(r"((do not|don't|will not|cannot|can't|not) (accept|consider|allow|publish|use)[^.\n]{0,50}(AI|artificial intelligence|generative|ChatGPT|LLM)|(AI|artificial intelligence|generative AI|ChatGPT)[^.\n]{0,50}(not (accepted|allowed|permitted|considered)|prohibited|banned)|no (AI|generative AI)[- ]generated|(생성형\s*AI|인공지능|AI)[^.\n]{0,30}(사용|활용)?[^.\n]{0,10}(금지|불가|제한))", re.I)
 AI_MENTION = re.compile(r"\b(generative AI|AI[- ]generated|artificial intelligence|ChatGPT|LLM)\b|생성형\s*AI|인공지능", re.I)
-WORLD_RE = re.compile(r"(open to (writers|submissions|everyone) (from )?(everywhere|worldwide|around the world|internationally)|international submissions are welcome|writers worldwide)", re.I)
+WORLD_RE = re.compile(r"(open to (writers|submissions|everyone) (from )?(everywhere|worldwide|around the world|internationally)|international submissions are welcome|writers worldwide|"
+                      # 12-17: "open to ... submissions ... from everyone, whoever or wherever you are" (Interzone)
+                      r"(?:submissions?|entries)\b[^.]{0,40}\bfrom (?:everyone|anyone|writers|authors)\b[^.]{0,20}\bwherever (?:you|they) (?:are|live)\b(?!\s+in\b))", re.I)
 ELIG_RE = re.compile(r"((open|restricted|limited) to [^.\n]{0,60}(residents|citizens|nationals|resident|members|students|writers|authors)[^.\n]{0,60}|(residents|citizens) of [^.\n]{0,50}|must be (a )?(resident|citizen|currently|enrolled|over|at least)[^.\n]{0,60}|(국내|대한민국)\s*(거주|국민|국적)[^.\n]{0,40}|응모\s*자격[^.\n]{0,60}|지원\s*자격[^.\n]{0,60}|만\s*\d+세\s*이상[^.\n]{0,30})", re.I)
 # eligibility.region as a stated value (pb-region-1). Before this, the extractor only ever wrote the narrow worldwide
 # explicitly_none phrase, so eligibility.region 'stated' was 0 on every page. Values stay literal: a place is only
