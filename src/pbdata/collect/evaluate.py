@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from ..db import transaction
 from ..profiles import pitchboard as prof
 from . import parse, store
-from .net import FetchResult, Fetcher, page_url, registered_domain
+from .net import fetch_for_job, FetchResult, Fetcher, page_url, registered_domain
 
 MIN_RELEVANCE = 0.4
 STRONG_FIELDS = set(prof.REQUIRED) - {"status.declared"}
@@ -63,15 +63,15 @@ def trial_crawl(svc: sqlite3.Connection, fetcher: Fetcher, cand: sqlite3.Row, ta
         return done("new", "trial_page_limit")
     if entry.startswith("http://"):                                        # prefer https; fall back to the given http URL only if https is unusable
         up = "https://" + entry[len("http://"):]
-        first = fetcher.fetch(up, now_iso=now)
+        first = fetch_for_job(fetcher, up, now_iso=now)
         if first.outcome == "ok" or first.outcome.startswith("denied"):
             entry = up
         else:
-            alt = fetcher.fetch(entry, now_iso=now)
+            alt = fetch_for_job(fetcher, entry, now_iso=now)
             first = alt if alt.outcome == "ok" or first.outcome == "error" else first
             entry = entry if first is alt else up
     else:
-        first = fetcher.fetch(entry, now_iso=now)
+        first = fetch_for_job(fetcher, entry, now_iso=now)
     pages[entry] = first
     if first.outcome in ("denied_robots", "denied_http", "blocked_network"):
         scores.update(permitted=False, fail=first.outcome)
@@ -94,7 +94,7 @@ def trial_crawl(svc: sqlite3.Connection, fetcher: Fetcher, cand: sqlite3.Row, ta
         u = page_url(l.href)
         if u is None or u in pages or prof.ATTACH_RE.search(u):
             continue
-        r = fetcher.fetch(u, now_iso=now)
+        r = fetch_for_job(fetcher, u, now_iso=now)
         pages[u] = r
         if r.outcome == "ok" and r.content_type.startswith(("text/html", "application/xhtml")):
             docs[u] = parse.parse_html(r.body, r.final_url)

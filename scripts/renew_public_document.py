@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from pbdata.collect import egress
+from pbdata.collect.net import ROBOTS_REDIRECTS
 UA = "PitchboardBot/0.1 (+https://pitchboard.soulbound.co.kr; research collector; honors robots.txt)"
 
 
@@ -29,20 +30,40 @@ def is_blocked(host, bl):
     return any(host == b or host.endswith("." + b) for b in bl)
 
 
+class RobotsRedirect(urllib.request.HTTPRedirectHandler):
+    max_redirections = ROBOTS_REDIRECTS
+    max_repeats = 1
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme not in ("http", "https"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def anon_ok(url):
     s = urlsplit(url)
-    rp = urllib.robotparser.RobotFileParser()
     try:
-        r = egress.urlopen(urllib.request.Request("%s://%s/robots.txt" % (s.scheme, s.netloc), headers={"User-Agent": UA}), timeout=15)
-        robots = r.read(500000)
-        if egress.configured_proxy():
-            egress.log_traffic(len(robots), s.hostname or "")
-        rp.parse(robots.decode("utf-8", "replace").splitlines())
-        if not rp.can_fetch(UA, url):
-            return False, "robots_disallow"
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            return False, "robots_%d" % e.code
+        req = urllib.request.Request("%s://%s/robots.txt" % (s.scheme, s.netloc), headers={"User-Agent": UA})
+        try:
+            r = egress.urlopen(req, timeout=15, redirect_handler=RobotsRedirect())
+            status = r.status
+        except urllib.error.HTTPError as e:
+            status = e.code
+            e.close()
+        if status == 200:
+            robots = r.read(500000)
+            if egress.configured_proxy():
+                egress.log_traffic(len(robots), s.hostname or "")
+            rp = urllib.robotparser.RobotFileParser()
+            rp.parse(robots.decode("utf-8", "replace").splitlines())
+            if not rp.can_fetch(UA, url):
+                return False, "robots_disallow"
+        elif status in (401, 403, 429):
+            return False, "robots_%d" % status
+        elif 500 <= status < 600:
+            return False, "robots_5xx"
+        elif not 400 <= status < 500:
+            return False, "robots_error"
     except Exception as e:
         return False, "robots_error:%s" % type(e).__name__
     try:

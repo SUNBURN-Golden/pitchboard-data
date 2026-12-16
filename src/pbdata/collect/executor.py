@@ -14,7 +14,7 @@ from ..db import transaction
 from ..ids import sha256_hex
 from ..profiles import pitchboard as prof
 from . import parse, render, store
-from .net import FetchResult, Fetcher, normalize_url, page_url
+from .net import fetch_for_job, FetchResult, Fetcher, normalize_url, page_url
 
 PDF_MAX = 15_000_000
 IMG_MAX = 8_000_000
@@ -92,7 +92,7 @@ def fetch_page(svc: sqlite3.Connection, fetcher: Fetcher, url: str, site_source_
             return PageResult(url, None, "skipped", "", "", skip_reason="retired_source")
         prev = store.last_raw(svc, url)
     max_bytes = PDF_MAX if kind_for(url, "") == "pdf" else IMG_MAX if kind_for(url, "") == "image" else 4_000_000
-    res: FetchResult = prefetched if prefetched is not None else fetcher.fetch(url, accept=_accept(url), max_bytes=max_bytes, now_iso=now)
+    res: FetchResult = prefetched if prefetched is not None else fetch_for_job(fetcher, url, accept=_accept(url), max_bytes=max_bytes, now_iso=now)
     kind = sniff_kind(kind_for(res.final_url, res.content_type), res.body if res.outcome == "ok" else b"")
     method = {"feed": "feed", "sitemap": "structured", "pdf": "pdf", "image": "ocr"}.get(kind, "html")
     doc: Optional[parse.Doc] = None

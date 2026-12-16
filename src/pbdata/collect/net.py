@@ -21,6 +21,7 @@ from . import egress
 USER_AGENT = os.environ.get("PITCHBOARD_UA", "PitchboardBot/0.1 (+https://pitchboard.soulbound.co.kr; research collector; honors robots.txt)")
 GATEWAY_CIDRS = [c.strip() for c in os.environ.get("PITCHBOARD_EGRESS_GATEWAY_CIDRS", "198.18.0.0/15").split(",") if c.strip()]
 MAX_REDIRECTS = 4
+ROBOTS_REDIRECTS = 5
 MIN_INTERVAL = 2.0
 
 LOGIN_RE = re.compile(r"(log ?in|sign ?in|로그인|member only|회원 전용|subscribe to (read|continue)|paywall)", re.I)
@@ -39,16 +40,30 @@ class FetchResult:
     status: Optional[int]
     content_type: str
     body: bytes
-    outcome: str                 # ok | login_wall | challenge | empty_body | denied_robots | denied_http | not_found | server_error | timeout | too_large | blocked_network | error
+    outcome: str                 # ok | host_wait | login_wall | challenge | empty_body | denied_robots | denied_http | not_found | server_error | timeout | too_large | blocked_network | error
     error_class: str = ""
     fetched_at: str = ""
     content_hash: str = ""
     requests_used: int = 0
     headers: Dict[str, str] = dataclasses.field(default_factory=dict)
+    retry_at: Optional[float] = None
 
     @property
     def ok(self) -> bool:
         return self.outcome == "ok"
+
+
+class HostWait(Exception):
+    def __init__(self, retry_at: float):
+        self.retry_at = retry_at
+
+
+def fetch_for_job(fetcher, url, **kwargs) -> FetchResult:
+    """Interrupt even multi-request handlers before they record a wait as a failed fetch."""
+    result = fetcher.fetch(url, **kwargs)
+    if result.outcome == "host_wait":
+        raise HostWait(result.retry_at)
+    return result
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -267,7 +282,10 @@ class Fetcher:
 
     def _throttle(self, host: str, delay: Optional[float]) -> None:
         h = self._host(host)
-        wait = max(MIN_INTERVAL, delay or 0) - (self.clock() - (h["last_request_at"] or 0))
+        due = h["last_request_at"] + max(MIN_INTERVAL, delay or 0, h["crawl_delay"] or 0)
+        wait = due - self.clock()
+        if wait > 0 and wait > float(os.environ.get("PB_MAX_HOST_WAIT_S", "30")):
+            raise HostWait(due)
         if wait > 0:
             self.sleep(wait)
         self.infra.execute("UPDATE host_state SET last_request_at=? WHERE host=?", (self.clock(), host))
@@ -302,23 +320,50 @@ class Fetcher:
         host = p.netloc.lower()
         h = self._host(host)
         now = self.clock()
-        if h["robots_fetched_at"] and now - h["robots_fetched_at"] < 86400 and h["robots_status"] is not None:
-            text, status = h["robots_text"] or "", h["robots_status"]
+        status = h["robots_status"]
+        ttl = 3600 if status == 429 else 86400
+        if (status is not None and not 300 <= status < 400 and h["robots_fetched_at"] is not None
+                and now - h["robots_fetched_at"] < ttl):
+            text = h["robots_text"] or ""
         else:
-            self._throttle(host, None)
+            cur = origin_of(url) + "/robots.txt"
+            seen = set()
             try:
-                status, _, data = self._raw_get("%s://%s/robots.txt" % (p.scheme, host), "text/plain", 500_000, 15)
-                text = data[:500_000].decode("utf-8", "replace")
+                for hop in range(ROBOTS_REDIRECTS + 1):
+                    if cur in seen or (hop and not self._check_url(cur)[0]):
+                        return None, "robots_unreachable", None
+                    seen.add(cur)
+                    target = urlparse(cur).netloc.lower()
+                    if self.halted(target) or (self.request_cap is not None and self.requests >= self.request_cap):
+                        return None, "robots_unreachable", None
+                    self._throttle(target, None)
+                    status, headers, data = self._raw_get(cur, "text/plain", 500_000, 15)
+                    if not 300 <= status < 400:
+                        text = data[:500_000].decode("utf-8", "replace") if status == 200 else ""
+                        break
+                    location = next((v.strip() for k, v in headers.items() if k.lower() == "location"), "")
+                    if not location:
+                        return None, "robots_unreachable", None
+                    cur = urljoin(cur, location).partition("#")[0]
+                else:
+                    return None, "robots_unreachable", None
+            except HostWait:
+                raise
             except Exception:
                 return None, "robots_unreachable", None
-            self.infra.execute("UPDATE host_state SET robots_text=?, robots_status=?, robots_fetched_at=? WHERE host=?", (text, status, now, host))
+            self.infra.execute("UPDATE host_state SET robots_text=?, robots_status=?, robots_fetched_at=? WHERE host=?",
+                               (text, status, self.clock(), host))
+        if status == 429:
+            return None, "robots_unreachable", None
         if status in (401, 403):
             return None, "robots_forbidden", None            # conservative: treat as full disallow
-        if status >= 500:
+        if status != 200 and not 400 <= status < 500:
             return None, "robots_error", None
         rp = urllib.robotparser.RobotFileParser()
         rp.parse(text.splitlines() if status == 200 else [])
         delay = rp.crawl_delay(USER_AGENT) or rp.crawl_delay("*")
+        if h["crawl_delay"] != delay:
+            self.infra.execute("UPDATE host_state SET crawl_delay=? WHERE host=?", (delay, host))
         return rp, None, float(delay) if delay else None
 
     def robots_sitemaps(self, origin: str) -> list:
@@ -330,10 +375,10 @@ class Fetcher:
         ok, why = self._check_url(url)
         if not ok:
             return False, why
-        if self.allow_loopback and urlparse(url).hostname in ("127.0.0.1", "localhost"):
+        try:
             rp, err, _ = self._robots_for(url)
-            return (rp is not None and rp.can_fetch(USER_AGENT, url)), err or "disallow"
-        rp, err, _ = self._robots_for(url)
+        except HostWait:
+            return False, "host_wait"
         if rp is None:
             return False, err or "robots"
         return rp.can_fetch(USER_AGENT, url), "disallow"
@@ -363,6 +408,8 @@ class Fetcher:
                     return FetchResult(url, cur, None, "", b"", "error", "robots_unreachable", stamp, requests_used=self.requests - start_requests)
                 if rp is None or not rp.can_fetch(USER_AGENT, cur):
                     return FetchResult(url, cur, None, "", b"", "denied_robots", err or "robots_disallow", stamp, requests_used=self.requests - start_requests)
+                if self.request_cap is not None and self.requests >= self.request_cap:
+                    return FetchResult(url, cur, None, "", b"", "error", "request_budget_exhausted", stamp, requests_used=self.requests - start_requests)
                 self._throttle(host, delay)
                 status, hdrs, data = self._raw_get(cur, accept, max_bytes)
                 if data is None:
@@ -397,6 +444,9 @@ class Fetcher:
                 res.content_hash = sha256_hex(data.decode("latin-1")) if res.body else ""
                 return res
             return FetchResult(url, cur, None, "", b"", "error", "too_many_redirects", stamp, requests_used=self.requests - start_requests)
+        except HostWait as wait:
+            return FetchResult(url, cur, None, "", b"", "host_wait", "host_wait", stamp,
+                               requests_used=self.requests - start_requests, retry_at=wait.retry_at)
         except socket.timeout:
             return FetchResult(url, cur, None, "", b"", "timeout", "timeout", stamp, requests_used=self.requests - start_requests)
         except (urllib.error.URLError, OSError, ValueError) as e:

@@ -29,6 +29,7 @@ timeout -k 60 4h python3 -u -m pbdata.collect.cli run --root "$ROOT" --run-tag "
 # refresh leases freshness jobs only (live-call pages first, then oldest fetch)
 timeout -k 60 2h python3 -u -m pbdata.collect.cli refresh --root "$ROOT" --run-tag "f$TAG" --time-budget 3000 --lock-wait 3600 >> "$LOG" 2>&1 || echo "refresh exit $?" >> "$LOG"
 python3 -m pbdata.collect.cli metrics --root "$ROOT" > "$ROOT/exports/metrics_$TAG.json" 2>> "$LOG"
+python3 -m pbdata.collect.cli monitor --root "$ROOT" > "$ROOT/exports/monitor_$TAG.json" 2>> "$LOG" || true
 }
 main "$@"
 exit

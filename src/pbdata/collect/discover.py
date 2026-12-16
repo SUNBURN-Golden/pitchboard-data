@@ -18,7 +18,7 @@ from ..db import transaction
 from ..ids import new_id
 from ..profiles import pitchboard as prof
 from . import names, store
-from .net import page_url
+from .net import fetch_for_job, page_url
 from .wiki import Api
 
 EXCLUDE_HOSTS = ("wikipedia.org", "wikimedia.org", "wikidata.org", "archive.org", "web.archive.org", "doi.org", "books.google", "amazon.", "worldcat.org",
@@ -199,7 +199,7 @@ def call_index(fetcher, target: dict, now: str, year: int, max_pages: Optional[i
             if u in seen:
                 continue
             seen.add(u)
-            r = fetcher.fetch(u, now_iso=now)
+            r = fetch_for_job(fetcher, u, now_iso=now)
             if r.outcome != "ok" or not r.content_type.startswith("text/html"):
                 continue
             d = parse.parse_html(r.body, r.final_url)
@@ -211,7 +211,7 @@ def call_index(fetcher, target: dict, now: str, year: int, max_pages: Optional[i
             if ix.get("detail_re"):
                 det = [l.href for l in d.links if re.search(ix["detail_re"], l.href) and (urlparse(l.href).hostname or "").removeprefix("www.") == own.removeprefix("www.")]
                 for du in list(dict.fromkeys(det))[:ix.get("max_details")]:
-                    rr = fetcher.fetch(du, now_iso=now)
+                    rr = fetch_for_job(fetcher, du, now_iso=now)
                     if rr.outcome == "ok" and rr.content_type.startswith("text/html"):
                         links += parse.parse_html(rr.body, rr.final_url).links
             for l in links:

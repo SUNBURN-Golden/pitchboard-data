@@ -8,7 +8,7 @@ import sys
 import time
 
 from .. import db, timeutil
-from . import collector, metrics
+from . import collector, metrics, monitor
 from .net import Fetcher
 from .scheduler import RunLock
 from .wiki import Api
@@ -16,7 +16,8 @@ from .wiki import Api
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pbdata.collect")
-    ap.add_argument("cmd", choices=["run", "refresh", "metrics", "status"])
+    ap.add_argument("cmd", choices=["run", "refresh", "metrics", "status", "monitor"])
+    ap.add_argument("--today", help="monitor as of YYYY-MM-DD (UTC)")
     ap.add_argument("--root", default=os.environ.get("PB_DATA_ROOT", "/workspace/pitchboard/data-root"))
     ap.add_argument("--targets", default=os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "targets", "pitchboard.json"))
     ap.add_argument("--run-tag", default=time.strftime("%Y%m%dT%H%M%S"))
@@ -31,6 +32,9 @@ def main(argv=None) -> int:
     ap.add_argument("--lock-wait", type=float, default=float(os.environ.get("PB_LOCK_WAIT_S", "0")),
                     help="seconds to wait for collector.lock before giving up (not counted in --time-budget; default 0)")
     a = ap.parse_args(argv)
+    if a.cmd == "monitor":
+        print(json.dumps(monitor.report(a.root, a.today), indent=2, ensure_ascii=False))
+        return 0
     os.environ["PB_DATA_ROOT"] = a.root
     for d in ("service_db", "infra_db", "locks"):
         os.makedirs(os.path.join(a.root, d), mode=0o700, exist_ok=True)
