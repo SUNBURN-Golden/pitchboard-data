@@ -118,8 +118,15 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
                 cue = False
                 if raw_ids:
                     q = ",".join("?" * len(raw_ids))
-                    cue = svc.execute("SELECT 1 FROM pb_extraction WHERE field='signal.cue' AND json_extract(value_json,'$.for')=? AND raw_id IN (%s) LIMIT 1" % q,
-                                      [pred] + raw_ids).fetchone() is not None
+                    rows = svc.execute("SELECT excerpt FROM pb_extraction WHERE field='signal.cue' AND json_extract(value_json,'$.for')=? AND raw_id IN (%s)" % q,
+                                       [pred] + raw_ids).fetchall()
+                    # 12-17: a stored cue only counts if the current cue rule would still raise it. EXTRACTOR_VERSION was not
+                    # bumped when cues were tightened (12-06) or made region-specific (12-17), so unchanged pages kept cues
+                    # from older, noisier rules and eligibility.region stayed not_extracted -> never classified (empty).
+                    if pred == "eligibility.region":
+                        cue = any(cue_still_raised(pred, r["excerpt"]) for r in rows) or region_mentioned(svc, raw_ids)
+                    else:
+                        cue = bool(rows)
                 if cue:
                     cls = "not_extracted"
                 elif relevant_ok:
@@ -141,6 +148,26 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
                     svc.execute("UPDATE pb_gap SET state='blocked', note='access denied/login/needs render: not retried, never bypassed' WHERE subject_id=? AND predicate=? AND state='open'", (sid, pred))
             counts["open"] += 1
     return counts
+
+
+def region_mentioned(svc: sqlite3.Connection, raw_ids: List[str]) -> bool:
+    """Region wording kept in any stored excerpt of the inspected pages (an eligibility.statement, or a cue stored for
+    another field) still counts as a region cue. SIADAFF stores "외국인 참가자는 추후 ... 접수 가능할 예정" as a fee cue, so the
+    page does talk about who may enter and must not be recorded as 'not stated'."""
+    if not raw_ids:
+        return False
+    q = ",".join("?" * len(raw_ids))
+    rx = prof.FIELD_CUES["eligibility.region"]
+    return any(rx.search(r["excerpt"] or "") for r in
+               svc.execute("SELECT excerpt FROM pb_extraction WHERE raw_id IN (%s) AND (field != 'signal.cue' OR json_extract(value_json,'$.for') IS NOT 'eligibility.region')" % q,
+                           list(raw_ids)))
+
+
+def cue_still_raised(pred: str, excerpt: str) -> bool:
+    """A stored signal.cue counts only when the current FIELD_CUES rule for that predicate matches its stored excerpt
+    (the excerpt is the cue's segment, or a window around the match)."""
+    rx = prof.FIELD_CUES.get(pred)
+    return rx is None or bool(rx.search(excerpt or ""))
 
 
 def _record_absence(svc, st, sid, pred, raw, now) -> None:
