@@ -49,7 +49,6 @@ def anon_ok(url):
             status = r.status
         except urllib.error.HTTPError as e:
             status = e.code
-            e.close()
         if status == 200:
             robots = r.read(500000)
             if egress.configured_proxy():
