@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import random
 import sqlite3
@@ -195,6 +196,12 @@ def collapse_duplicates(infra: sqlite3.Connection, now: str) -> int:
 
 def finish(infra, job_id: str, result: dict, now: str) -> None:
     infra.execute("UPDATE job SET state='done', result=?, lease_expires=NULL, updated_at=? WHERE job_id=?", (json.dumps(result, sort_keys=True), now, job_id))
+
+
+def defer_host_wait(infra, job: sqlite3.Row, retry_at: float, now: str) -> None:
+    # Leasing charged an attempt. A polite wait consumes no failure budget.
+    infra.execute("UPDATE job SET state='retry_wait', next_at=?, attempts=attempts-1, lease_expires=NULL, "
+                  "updated_at=? WHERE job_id=?", (timeutil.epoch_to_iso(math.ceil(retry_at)), now, job["job_id"]))
 
 
 def fail(infra, job: sqlite3.Row, err: str, now: str, retryable: bool = True) -> str:

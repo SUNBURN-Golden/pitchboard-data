@@ -53,3 +53,19 @@ and no fetch falls back to the box IP. DNS for those fetches is resolved by the 
 The shadow ledger records DeepSeek and Qwen fallback calls, including failed calls. If both providers fail, the batch moves to the next target.
 Headless Chromium uses `--proxy-server=socks5://127.0.0.1:1080` with remote DNS and blocks images, fonts, and media.
 Bytes fetched through the proxy are appended to `$PB_DATA_ROOT/logs/proxy_traffic.log`.
+
+## Daily monitoring
+
+Run `python3 -m pbdata.collect.cli monitor --root "$ROOT" [--today YYYY-MM-DD]` with `PYTHONPATH=src`.
+The report uses the current UTC time or midnight UTC on the supplied date. It skips migrations and collector
+locks. When a database has an active WAL, allow temporary disk space for a private copy of that database and WAL.
+Daily runs save the report in `exports/monitor_YYYYMMDD.json` after metrics. Warnings leave the exit code at zero.
+
+Check `warnings` for pending work over 14 days old (including retry waits), dead jobs, live calls past their
+deadline date, stale facts without a current confirmation, unresolved conflicts, zero successful renewals
+when approvals were due, and yesterday's missing metrics. The report includes up to 20 examples per quality
+issue. Review `renewal.http_404` before retiring any URLs. A null run or refresh means no completed summary
+was found in the latest daily log.
+
+The collector defers host waits longer than `PB_MAX_HOST_WAIT_S` (default 30 seconds). Check
+`stats.host_wait_deferred` for how often jobs were rescheduled without spending a retry attempt.

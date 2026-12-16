@@ -16,7 +16,7 @@ from .. import facts, timeutil
 from ..db import transaction
 from ..profiles import pitchboard as prof
 from . import discover, evaluate, executor, gaps, names, parse, promote, resolve, scheduler, store
-from .net import Fetcher, FetchResult, normalize_url, off_topic_page_url, origin_of, page_url, registered_domain
+from .net import HostWait, fetch_for_job, Fetcher, FetchResult, normalize_url, off_topic_page_url, origin_of, page_url, registered_domain
 from .wiki import Api
 
 LANES = ("discovery", "backfill", "freshness")
@@ -306,7 +306,7 @@ def _sitemap_urls(ctx: Ctx, origin: str, limit: Optional[int] = None) -> List[st
         if sm in seen or not _same_site(sm, origin):
             continue
         seen.add(sm)
-        res = ctx.fetcher.fetch(sm, accept="application/xml,text/xml", max_bytes=6_000_000, now_iso=ctx.clock())
+        res = fetch_for_job(ctx.fetcher, sm, accept="application/xml,text/xml", max_bytes=6_000_000, now_iso=ctx.clock())
         if res.outcome != "ok":
             continue
         pages, kids = parse.parse_sitemap(res.body)
@@ -324,7 +324,7 @@ def h_expand_site(ctx: Ctx, p: dict, job) -> dict:
     for f in p.get("feeds", [])[:ctx.limits.get("feeds")]:
         if _job_time_up(ctx):
             break
-        res = ctx.fetcher.fetch(f, accept="application/rss+xml,application/atom+xml,application/xml", now_iso=now)
+        res = fetch_for_job(ctx.fetcher, f, accept="application/rss+xml,application/atom+xml,application/xml", now_iso=now)
         if res.outcome == "ok":
             urls += [it["link"] for it in parse.parse_feed(res.body)[:ctx.limits.get("feed_items")] if it["link"]]
     picked = []
@@ -732,6 +732,10 @@ def _run_loop(ctx, max_jobs, log, time_budget_s, monotonic, deadline, run_lanes,
         try:
             res = HANDLERS[job["kind"]](ctx, payload, job)
             scheduler.finish(ctx.infra, job["job_id"], res, now)
+        except HostWait as wait:
+            scheduler.defer_host_wait(ctx.infra, job, wait.retry_at, now)
+            ctx.bump("host_wait_deferred")
+            res = {"state": "retry_wait", "reason": "host_wait"}
         except Exception as e:  # bounded retry with backoff; dead-letter after MAX_ATTEMPTS
             state = scheduler.fail(ctx.infra, job, "%s: %s" % (type(e).__name__, e), now)
             res = {"error": type(e).__name__, "state": state}

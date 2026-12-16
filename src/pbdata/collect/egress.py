@@ -178,20 +178,20 @@ def chrome_flags() -> Optional[list]:
     ]
 
 
-def urlopen(req, timeout=None):
+def urlopen(req, timeout=None, *, redirect_handler=None):
     """urllib.urlopen that uses the loopback SOCKS5 proxy when configured."""
-    try:
-        proxy = configured_proxy()
-    except ProxyConfigError:
-        raise
+    if redirect_handler is not None:
+        client, _ = opener(redirect_handler)
+        return client.open(req, timeout=timeout)
+    proxy = configured_proxy()
     if proxy is None:
         return urllib.request.urlopen(req, timeout=timeout)
-    opener = urllib.request.build_opener(
+    client = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         SocksHTTPHandler(proxy),
         SocksHTTPSHandler(proxy),
     )
-    return opener.open(req, timeout=timeout)
+    return client.open(req, timeout=timeout)
 
 
 def opener(*handlers):
