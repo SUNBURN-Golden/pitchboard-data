@@ -1,7 +1,8 @@
 """Read-only source selection, proxy-only fetching, and LLM batch publication.
 
-The extraction provider is Qwen (qwen4-max-preview) through the allowlisted token-plan endpoint. Owner order
-2026-12-14 01:50 KST: Pitchboard uses Qwen only and never Codex; there is no Codex provider or fallback. The prompt,
+The extraction provider is DeepSeek (deepseek-flash) through the allowlisted api.deepseek.com endpoint. Owner order
+2026-12-16 11:50 KST: Pitchboard collection pipelines use DeepSeek (replaces the 2026-12-14 Qwen-only order); Qwen
+stays only as an explicit ``--provider qwen`` option, never a fallback, and there is no Codex provider. The prompt,
 request messages, grounding checks and the batch/item schema are unchanged; each item and run records the provider
 and model. Folder and file names (handoff/qwen, config/qwen_bot.json, scripts/qwen_bot.sh, item key "qwen") are kept
 so the daemon, replay, cron and existing batches keep working.
@@ -32,11 +33,15 @@ BLOCK_STATUSES = {401, 402, 403, 429, 451}
 BLOCK_CODES = {"access_wall", "blocked_host", "blocked_network", "host_halted"}
 FETCH_CODES = BLOCK_CODES | {"denied_robots", "invalid_robots", "denied_http", "unsupported_content", "empty_page",
                              "bad_url", "redirect_limit", "invalid_transport_body", "fetch_error"}
-PROVIDER = "qwen"
+PROVIDER = "deepseek"
 # provider -> (transport, requested model, key loader or None, reasoning effort)
 PROVIDERS = {
+    "deepseek": (runner.provider, "deepseek-flash", common.load_key, None),
+    # Explicit option only; never used as a fallback.
     "qwen": (runner.qwen_provider, schema.QWEN_MODEL, common.load_qwen_key, None),
 }
+# Stop the batch when the provider cannot serve more calls (usage limit, or DeepSeek balance empty / HTTP 402).
+STOP_CODES = frozenset({"provider_quota", "provider_insufficient_balance"})
 # A run is bounded in time (the bot holds the daily and collector locks while it runs) and extracts with a few
 # parallel Qwen calls. Unvisited targets are picked up next run, most urgent first. The Codex-era budget mode
 # (1 h / 2 workers / 60 calls a day) ended with the 2026-12-14 owner order; see docs/qwen_handoff.md.
@@ -145,7 +150,7 @@ def prepare_doc(doc, byte_cap, key):
 def reserve_call(budget, max_calls):
     """Count one LLM call against the run, atomically across extraction workers."""
     with _BUDGET_LOCK:
-        if budget.get("stopped") == "provider_quota" or batch.exceeds(budget["llm_calls"] + 1, max_calls):
+        if budget.get("stopped") in STOP_CODES or batch.exceeds(budget["llm_calls"] + 1, max_calls):
             return False
         budget["llm_calls"] += 1
         return True
@@ -161,7 +166,7 @@ def extract(doc, as_of, caps, key, transport, budget, item, clock=timeutil.utcno
         return
     leaked = (lambda value: key in common.dumps(value)) if key else (lambda value: False)
     try:
-        body = schema.request_body(doc, as_of, caps, provider="qwen")
+        body = schema.request_body(doc, as_of, caps, provider="qwen" if provider == "qwen" else "deepseek")
         for repair in (False, True):
             if leaked(body):
                 raise common.Stop("credential_in_response" if repair else "credential_in_request")
@@ -206,11 +211,11 @@ def extract(doc, as_of, caps, key, transport, budget, item, clock=timeutil.utcno
     except common.Stop as exc:
         code = str(exc)
         item.update(outcome="llm_error", error_code=code if code in runner.RECORD_STOPS else "provider_error")
-        if code == "provider_quota":
+        if code in STOP_CODES:
             # The provider plan hit its usage limit: stop the batch (same rule as the shadow job, PR #73) instead
             # of fetching thousands more pages that cannot be extracted.
             with _BUDGET_LOCK:
-                budget["stopped"] = "provider_quota"
+                budget["stopped"] = code
     except Exception:
         item.update(outcome="llm_error", error_code="provider_error")
 
@@ -377,7 +382,7 @@ def collect_run(root, folder, config, fetcher_factory, transport, key_loader, cl
 
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pb-bot-llm") as pool:
         for url, target in targets[:limit]:
-            if record.get("stopped") == "provider_quota":
+            if record.get("stopped") in STOP_CODES:
                 break
             if batch.exceeds(record["llm_calls"] + 1, caps.get("max_llm_calls_per_run")):
                 break
