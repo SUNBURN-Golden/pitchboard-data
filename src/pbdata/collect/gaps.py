@@ -46,7 +46,10 @@ def inspected_twin(svc: sqlite3.Connection, page) -> Optional[str]:
 
 
 DEAD_STATUS = ("closed", "cancelled", "superseded", "archived")
+# Same set compute_gaps uses when it moves call-level predicates onto the call. Any other status keeps the outlet placeholder.
+ACTIVE_STATUS = ("announced", "open", "extended", "standing")
 NA_PREFIX = "n/a:"
+_SUPERSEDED_NOTE = "%s superseded by call-level gap" % NA_PREFIX
 
 
 def retire_inapplicable(svc: sqlite3.Connection, outlet_id: str, now: str) -> int:
@@ -55,8 +58,15 @@ def retire_inapplicable(svc: sqlite3.Connection, outlet_id: str, now: str) -> in
     A standing call has no deadline and a closed/cancelled/superseded/archived call is not worth completing, yet their
     gaps stayed open and kept being re-queued by gap_fill (12-13: 16 such gaps carried 6,651 attempts; one standing
     call's deadline gap was tried 2,871 times). Closed here as 'closed_absent' with an n/a note; a status change back
-    to an applicable state re-opens the gap."""
+    to an applicable state re-opens the gap.
+
+    Call-level predicates live on the outlet only as a placeholder while it has no active call. Once a call is active,
+    compute_gaps tracks them on the call and stops visiting ('outlet', outlet_id), so the placeholder stayed open and
+    gap_fill retried it forever (12-18: 26 such gaps, 10,780 of 29,095 attempts, on outlets that already had active
+    editions). Closed the same way. It re-opens only when the outlet again has no active call, and only if the note
+    still starts with the n/a prefix. A genuine closed_absent gap does not."""
     n = 0
+    call_preds = {pred for pred, (stype, _importance) in prof.REQUIRED.items() if stype == "call"}
     with transaction(svc):
         for c in svc.execute("SELECT call_id, status FROM pb_call_edition WHERE outlet_id=?", (outlet_id,)).fetchall():
             na_preds = None
@@ -72,6 +82,18 @@ def retire_inapplicable(svc: sqlite3.Connection, outlet_id: str, now: str) -> in
                         n += 1
                 elif g["state"] == "closed_absent" and (g["note"] or "").startswith(NA_PREFIX):
                     svc.execute("UPDATE pb_gap SET state='open', resolved_at=NULL, note='' WHERE gap_id=?", (g["gap_id"],))
+        active = svc.execute(
+            "SELECT 1 FROM pb_call_edition WHERE outlet_id=? AND status IN (%s) LIMIT 1" % ",".join("'%s'" % s for s in ACTIVE_STATUS),
+            (outlet_id,)).fetchone()
+        for g in svc.execute("SELECT gap_id, predicate, state, note FROM pb_gap WHERE subject_type='outlet' AND subject_id=?", (outlet_id,)).fetchall():
+            if g["predicate"] not in call_preds:
+                continue            # fee.submission and the other outlet predicates stay tracked on the outlet
+            if active is not None and g["state"] == "open":
+                svc.execute("UPDATE pb_gap SET state='closed_absent', resolved_at=?, note=? WHERE gap_id=?",
+                            (now, _SUPERSEDED_NOTE, g["gap_id"]))
+                n += 1
+            elif active is None and g["state"] == "closed_absent" and (g["note"] or "").startswith(NA_PREFIX):
+                svc.execute("UPDATE pb_gap SET state='open', resolved_at=NULL, note='' WHERE gap_id=?", (g["gap_id"],))
     return n
 
 
@@ -89,7 +111,8 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
         if ("rules" in labs) or ("recruitment" in labs and labs["recruitment"]["status"] not in ("stale_prior_year", "results_not_call", "past_deadline", "not_writing_call")):
             relevant_ok.append(p)
             inspected_raw_ids.append(twin or p["raw_id"])
-    calls = svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status IN ('announced','open','extended','standing')", (outlet_id,)).fetchall()
+    calls = svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status IN (%s)" % ",".join("'%s'" % s for s in ACTIVE_STATUS),
+                        (outlet_id,)).fetchall()
     standing = {r[0] for r in svc.execute("SELECT call_id FROM pb_call_edition WHERE outlet_id=? AND status='standing'", (outlet_id,))}
     for pred, (stype, importance) in prof.REQUIRED.items():
         if stype == "call":
