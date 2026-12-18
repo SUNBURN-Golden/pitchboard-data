@@ -13,7 +13,7 @@ EV, CLK, REV = "evidence", "system_clock", "review"
 ALLOWED = {
     ("candidate", "announced"): {EV}, ("candidate", "open"): {EV}, ("candidate", "standing"): {EV},
     ("candidate", "closed"): {EV}, ("candidate", "cancelled"): {EV}, ("candidate", "superseded"): {REV},
-    ("announced", "open"): {EV, CLK}, ("announced", "closed"): {EV}, ("announced", "cancelled"): {EV},
+    ("announced", "open"): {EV, CLK}, ("announced", "closed"): {EV, CLK}, ("announced", "cancelled"): {EV},
     ("announced", "status_unknown"): {CLK}, ("announced", "superseded"): {REV},
     ("open", "extended"): {EV}, ("open", "closed"): {EV, CLK}, ("open", "cancelled"): {EV},
     ("open", "status_unknown"): {CLK}, ("open", "superseded"): {REV},

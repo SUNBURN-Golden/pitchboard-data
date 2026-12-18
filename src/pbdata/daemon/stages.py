@@ -209,7 +209,9 @@ def s_state_update(c: RunContext) -> dict:
         cv = json.loads(closes["value_json"]) if closes is not None and closes["value_json"] else \
             ({"date": call["edition_key"]} if len(call["edition_key"]) == 10 and call["edition_key"][:2] == "20" else None)
         date = cv.get("date") if cv else None
-        if st in ("open", "extended") and date:
+        # An announced edition whose deadline already passed never opened in our records (no opens_on, or it was
+        # missed); it must still close by clock, otherwise it stays "announced" forever (monitor expired_calls).
+        if st in ("announced", "open", "extended") and date:
             _, latest = project.deadline_bounds(cv)
             if nowdt > latest:                                  # past the latest possible instant in any timezone
                 statemachine.transition(c.svc, cid, "closed", "system_clock", now, "daemon", "deadline_passed (%s); pending source confirmation" % date)
