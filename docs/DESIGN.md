@@ -157,7 +157,7 @@ ID 규칙: ULID 기반 불변 ID. 기존 정수/UUID는 `alias` 테이블로 보
 | candidate → announced/open/standing | 공식 출처 Fact로 존재와 기간/방식 확인 | 증거 필수 |
 | announced → open | 원문 "open"류 주장 **또는** `opens_at` 경과(시스템, 파생 근거로 표기) | 증거 or clock |
 | open → extended | 마감 Fact가 **더 늦은 값**으로 교체(원문 변경) | 이전/신규 마감 모두 이력 보존 |
-| open/extended → closed | (a) 원문이 closed 명시, 또는 (b) `closes_at_latest` 경과 → `closed(basis=deadline_passed)` (출처 확인 전까지 표기) | 증거 or clock |
+| open/announced/extended → closed | (a) 원문이 closed 명시, 또는 (b) `closes_at_latest` 경과 → `closed(basis=deadline_passed)` (출처 확인 전까지 표기) | 증거 or clock |
 | open/announced/extended → cancelled | 원문이 취소 명시 | 증거 필수 (시계 단독 불가) |
 | closed → open/extended | **재오픈 증거**(마감 연장 공지, 정정) — 이전 closed 이벤트는 정정으로 표시, 삭제 금지 | 증거 필수 |
 | any → status_unknown | 출처 접근 불가/원문 삭제(404) 후 `fresh_until` 경과 | 시스템 |

@@ -88,6 +88,26 @@ class PropagationTest(unittest.TestCase):
         self.assertEqual(tuple(st), ("closed", "system_clock"))
         self.assertEqual(out["cancelled_by_evidence"], 0)
 
+    def test_clock_closes_announced_past_deadline(self):
+        e = self.e
+        call = add_call(e.svc, e.out, key="2026-10-01")
+        r = fact(e.svc, e.sid, e.rev, call, "deadline.closes_on", {"date": "2026-10-01", "tz_source": "unknown"}, "Deadline: October 1, 2026", "2026-09-01T00:00:00Z")
+        statemachine.transition(e.svc, call, "announced", "evidence", "2026-09-01T00:00:00Z", "t", "a", fact_id=r.fact_id)
+        out = S.s_state_update(e.ctx())
+        self.assertEqual(out["closed_by_clock"], 1)
+        st = e.svc.execute("SELECT status, status_basis FROM pb_call_edition WHERE call_id=?", (call,)).fetchone()
+        self.assertEqual(tuple(st), ("closed", "system_clock"))
+
+    def test_clock_keeps_announced_before_deadline(self):
+        e = self.e
+        call = add_call(e.svc, e.out, key="2027-03-01")
+        r = fact(e.svc, e.sid, e.rev, call, "deadline.closes_on", {"date": "2027-03-01", "tz_source": "unknown"}, "Deadline: March 1, 2027", "2026-09-01T00:00:00Z")
+        statemachine.transition(e.svc, call, "announced", "evidence", "2026-09-01T00:00:00Z", "t", "a", fact_id=r.fact_id)
+        out = S.s_state_update(e.ctx())
+        self.assertEqual(out["closed_by_clock"], 0)
+        st = e.svc.execute("SELECT status FROM pb_call_edition WHERE call_id=?", (call,)).fetchone()[0]
+        self.assertEqual(st, "announced")
+
     def test_cancel_needs_evidence(self):
         e = self.e
         call = add_call(e.svc, e.out, key="2026-12-01")
