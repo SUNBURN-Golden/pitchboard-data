@@ -273,6 +273,48 @@ def resolve_noncontradicting_conflicts(conn: sqlite3.Connection, now: str) -> Li
     return resolved
 
 
+def confirm_unchanged(conn: sqlite3.Connection, source_id: str, revision_id: str, now: str) -> int:
+    """Confirm active verified facts backed by this exact unchanged revision.
+
+    An unchanged refetch (same source_id and text_hash -> same revision_id) proves the parsed page
+    text is identical to revision_id. Only facts already verified or previously confirmed on this
+    exact revision_id are confirmed; facts from a different revision are left untouched.
+    """
+    confirmed = 0
+    with transaction(conn):
+        rows = conn.execute(
+            "SELECT fact_id, predicate, evidence_id, inspected_revision_id FROM pb_fact "
+            "WHERE source_id=? AND superseded_at IS NULL AND epistemic='verified_fact' AND fresh_until IS NOT NULL",
+            (source_id,),
+        ).fetchall()
+        for f in rows:
+            if f["inspected_revision_id"] == revision_id:
+                ev_id = f["evidence_id"]
+            else:
+                prev = conn.execute(
+                    "SELECT evidence_id FROM pb_fact_confirmation WHERE fact_id=? AND revision_id=? "
+                    "ORDER BY confirmed_at DESC, rowid DESC LIMIT 1",
+                    (f["fact_id"], revision_id),
+                ).fetchone()
+                if prev is None:
+                    continue
+                ev_id = prev["evidence_id"]
+            fresh = timeutil.iso(timeutil.parse_iso(now) + dt.timedelta(days=freshness_days(f["predicate"])))
+            already = conn.execute(
+                "SELECT 1 FROM pb_fact_confirmation WHERE fact_id=? AND revision_id=? AND fresh_until>=? LIMIT 1",
+                (f["fact_id"], revision_id, fresh),
+            ).fetchone()
+            if already is not None:
+                continue
+            conn.execute(
+                "INSERT INTO pb_fact_confirmation(confirmation_id,fact_id,revision_id,evidence_id,confirmed_at,fresh_until)"
+                " VALUES(?,?,?,?,?,?)",
+                (new_id("conf", _ms(now)), f["fact_id"], revision_id, ev_id, now, fresh),
+            )
+            confirmed += 1
+    return confirmed
+
+
 def effective_fresh_until(conn: sqlite3.Connection, fact_id: str) -> Optional[str]:
     row = conn.execute("SELECT fresh_until FROM pb_fact WHERE fact_id=?", (fact_id,)).fetchone()
     if row is None or row["fresh_until"] is None:

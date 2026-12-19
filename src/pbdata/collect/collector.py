@@ -193,6 +193,11 @@ def h_fetch_page(ctx: Ctx, p: dict, job) -> dict:
             ctx.bump("%s_collected" % r.kind)
         if r.ocr:
             ctx.bump("ocr_docs")
+    elif r.source_id and r.revision_id:
+        confirmed = facts.confirm_unchanged(ctx.svc, r.source_id, r.revision_id, now)
+        if confirmed:
+            out["confirmed"] = confirmed
+            ctx.bump("facts_confirmed", confirmed)
     gp = gaps.compute_gaps(ctx.svc, site["site_outlet"], site["target_id"], now)
     out["gaps_open"] = gp["open"]
     _enqueue_gap_jobs(ctx, site, now)
@@ -367,8 +372,11 @@ def h_gap_fill(ctx: Ctx, p: dict, job) -> dict:
             break
         tried.append(u)
         r = executor.fetch_page(ctx.svc, ctx.fetcher, u, p["site_source_id"], now, run_id=ctx.run_id, depth=3, infra=ctx.infra)
-        if r.outcome == "ok" and r.change_state != "unchanged":
-            promote.promote_raw(ctx.svc, r.raw_id, now)
+        if r.outcome == "ok":
+            if r.change_state != "unchanged":
+                promote.promote_raw(ctx.svc, r.raw_id, now)
+            elif r.source_id and r.revision_id:
+                facts.confirm_unchanged(ctx.svc, r.source_id, r.revision_id, now)
     with transaction(ctx.svc):
         ctx.svc.execute("UPDATE pb_gap SET attempts=attempts+1, last_attempt_at=? WHERE gap_id=?", (now, g["gap_id"]))
     gaps.compute_gaps(ctx.svc, site["site_outlet"], site["target_id"], now)
