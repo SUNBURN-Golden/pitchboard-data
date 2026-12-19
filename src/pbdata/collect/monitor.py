@@ -11,7 +11,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .. import timeutil
+from .. import deadlines, timeutil
 
 
 @contextmanager
@@ -69,19 +69,15 @@ def _examples(conn, query, params=()):
 
 def _quality(conn, now):
     stamp = timeutil.iso(now)
-    expired = _examples(conn, """
-        WITH deadlines AS (
-          SELECT c.call_id, c.status, s.canonical_url AS url,
-                 coalesce(json_extract(f.value_json,'$.date'), CASE WHEN c.edition_key GLOB '????-??-??' THEN date(c.edition_key) END) AS deadline,
-                 row_number() OVER (PARTITION BY c.call_id ORDER BY f.recorded_at DESC,f.rowid DESC) AS rn
-          FROM pb_call_edition c
-          LEFT JOIN pb_fact f ON f.subject_id=c.call_id AND f.predicate='deadline.closes_on'
-             AND f.superseded_at IS NULL AND f.value_state='stated'
-          LEFT JOIN pb_source s ON s.source_id=f.source_id
-          WHERE c.status IN ('announced','open','extended','standing')
-        )
-        SELECT call_id,status,url,deadline FROM deadlines WHERE rn=1 AND deadline < ?
-        ORDER BY deadline,call_id""", (now.date().isoformat(),))
+    overdue = []
+    for call in conn.execute("SELECT call_id, status, edition_key FROM pb_call_edition "
+                             "WHERE status IN ('announced','open','extended')"):
+        closing = deadlines.for_call(conn, call)
+        if closing and now > closing.latest:
+            overdue.append(dict(call_id=call["call_id"], status=call["status"], url=closing.url,
+                                deadline=closing.value["date"]))
+    overdue.sort(key=lambda row: (row["deadline"], row["call_id"]))
+    expired = {"count": len(overdue), "examples": overdue[:20]}
     stale = _examples(conn, """
         SELECT f.fact_id,f.subject_id,f.predicate,f.fresh_until FROM pb_fact f
         WHERE f.superseded_at IS NULL AND f.fresh_until < ?

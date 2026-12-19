@@ -144,7 +144,10 @@ def h_evaluate(ctx: Ctx, p: dict, job) -> dict:
                           scheduler.priority(novelty=0.9, quality=ev.scores.get("relevance", 0.5), cost=0.5), now, depth=1)
     ctx.bump("evaluated")
     ctx.bump("eval_" + ev.state)
-    return {"state": ev.state, "reason": ev.reason, "requests": ev.requests, "relevance": ev.scores.get("relevance")}
+    result = {"state": ev.state, "reason": ev.reason, "requests": ev.requests, "relevance": ev.scores.get("relevance")}
+    if ev.scores.get("fail"):
+        result["outcome"] = ev.scores["fail"]
+    return result
 
 
 def _site_page_count(ctx, site_source_id: str) -> int:
@@ -657,8 +660,9 @@ def run(ctx: Ctx, max_jobs: Optional[int] = None, log=print, time_budget_s: Opti
     the daily window). The budget is checked before each lease, and Wikimedia API calls stop at the deadline, so a
     long discovery job ends with what it has; unleased jobs stay pending for the next run.
 
+    max_jobs bounds leases, including deferrals and failures. jobs_done counts successes only.
     lanes restricts which budget classes are leased (the daily refresh step leases freshness only). Every
-    freshness_every-th lease prefers the freshness lane (default 2, PB_FRESHNESS_EVERY; 0 = pure priority order)."""
+    freshness_every-th lease prefers the freshness lane (default 2, PB_FRESHNESS_EVERY; 0 = no lane preference)."""
     deadline = monotonic() + time_budget_s if time_budget_s is not None else None
     if stop_at is not None:
         deadline = stop_at if deadline is None else min(deadline, stop_at)
@@ -671,7 +675,7 @@ def run(ctx: Ctx, max_jobs: Optional[int] = None, log=print, time_budget_s: Opti
     if collapsed:
         ctx.bump("duplicate_jobs_collapsed", collapsed)
     crash_after = int(os.environ.get("PB_CRASH_AFTER_LEASE", "0")) or None
-    counters = {"done": 0, "leased": 0}
+    counters = dict.fromkeys(("leased", "done", "skipped", "failed", "deferred", "retried", "dead"), 0)
     ctx.infra.execute("INSERT OR IGNORE INTO runs(run_id,started_at) VALUES(?,?)", (ctx.run_id, now))
     prev_api_deadline = getattr(ctx.api, "deadline", None)
     if deadline is not None and hasattr(ctx.api, "deadline"):
@@ -681,11 +685,10 @@ def run(ctx: Ctx, max_jobs: Optional[int] = None, log=print, time_budget_s: Opti
     finally:
         if hasattr(ctx.api, "deadline"):
             ctx.api.deadline = prev_api_deadline
-    done = counters["done"]
     for outlet, tid in sorted(ctx.touched):         # settle: gap classification reflects the final state of every site touched in this run
         gaps.compute_gaps(ctx.svc, outlet, tid, ctx.clock())
+    ctx.stats.update({"jobs_" + name: value for name, value in counters.items()})
     ctx.infra.execute("UPDATE runs SET finished_at=?, outcome=?, report=? WHERE run_id=?", (ctx.clock(), "ok", json.dumps(ctx.stats, sort_keys=True), ctx.run_id))
-    ctx.stats["jobs_done"] = done
     return ctx.stats
 
 
@@ -695,12 +698,12 @@ def DISCOVER_JOB_MAX_S() -> float:
 
 
 def _run_loop(ctx, max_jobs, log, time_budget_s, monotonic, deadline, run_lanes, freshness_every, crash_after, counters):
-    while max_jobs is None or counters["done"] < max_jobs:
-        done, leased = counters["done"], counters["leased"]
+    while max_jobs is None or counters["leased"] < max_jobs:
+        leased = counters["leased"]
         if deadline is not None and monotonic() >= deadline:
             ctx.stats["stopped_time_budget"] = 1
             if log:
-                log("[run] time budget of %ss spent after %d jobs; remaining jobs stay queued" % (time_budget_s, done))
+                log("[run] time budget of %ss spent after %d leases; remaining jobs stay queued" % (time_budget_s, leased))
             break
         now = ctx.clock()
         day = _day(now)
@@ -732,12 +735,20 @@ def _run_loop(ctx, max_jobs, log, time_budget_s, monotonic, deadline, run_lanes,
         try:
             res = HANDLERS[job["kind"]](ctx, payload, job)
             scheduler.finish(ctx.infra, job["job_id"], res, now)
+            if "skipped" in res:
+                counters["skipped"] += 1
+            elif "error" in res or res.get("outcome", "ok") != "ok":
+                counters["failed"] += 1  # terminal handler result, e.g. a denied fetch
+            else:
+                counters["done"] += 1
         except HostWait as wait:
             scheduler.defer_host_wait(ctx.infra, job, wait.retry_at, now)
+            counters["deferred"] += 1
             ctx.bump("host_wait_deferred")
             res = {"state": "retry_wait", "reason": "host_wait"}
         except Exception as e:  # bounded retry with backoff; dead-letter after MAX_ATTEMPTS
             state = scheduler.fail(ctx.infra, job, "%s: %s" % (type(e).__name__, e), now)
+            counters["dead" if state == "dead" else "retried"] += 1
             res = {"error": type(e).__name__, "state": state}
             ctx.bump("job_errors")
         if hasattr(ctx.api, "deadline"):
@@ -745,8 +756,6 @@ def _run_loop(ctx, max_jobs, log, time_budget_s, monotonic, deadline, run_lanes,
         ctx.job_deadline = None
         used = ctx.fetcher.requests + ctx.api.calls - before
         scheduler.budget_add(ctx.infra, day, job["budget_class"], "requests", used)
-        scheduler.checkpoint(ctx.infra, ctx.run_id, "last_job", {"job_id": job["job_id"], "kind": job["kind"], "done": done + 1}, now)
-        done += 1
-        counters["done"] = done
+        scheduler.checkpoint(ctx.infra, ctx.run_id, "last_job", {"job_id": job["job_id"], "kind": job["kind"], **counters}, now)
         if log:
             log("[%s] %-11s %-9s %s" % (job["budget_class"][:4], job["kind"], res.get("state") or res.get("outcome") or res.get("skipped") or "", {k: v for k, v in res.items() if k in ("new", "relevance", "reason", "change", "facts", "state", "requests", "kind")}))

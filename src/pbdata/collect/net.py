@@ -22,6 +22,7 @@ USER_AGENT = os.environ.get("PITCHBOARD_UA", "PitchboardBot/0.1 (+https://pitchb
 GATEWAY_CIDRS = [c.strip() for c in os.environ.get("PITCHBOARD_EGRESS_GATEWAY_CIDRS", "198.18.0.0/15").split(",") if c.strip()]
 MAX_REDIRECTS = 4
 ROBOTS_REDIRECTS = 5
+ROBOTS_MAX_BYTES = 500_000
 MIN_INTERVAL = 2.0
 
 LOGIN_RE = re.compile(r"(log ?in|sign ?in|로그인|member only|회원 전용|subscribe to (read|continue)|paywall)", re.I)
@@ -84,6 +85,26 @@ def registered_domain(host: str) -> str:
 def origin_of(url: str) -> str:
     p = urlparse(url)
     return "%s://%s" % (p.scheme or "https", p.netloc.lower())
+
+
+def robots_text(headers, body: Optional[bytes]) -> Optional[str]:
+    """Reject access walls, truncated responses and malformed rules before parsing or caching."""
+    headers = {k.lower(): v for k, v in headers.items()}
+    if (headers.get("content-type", "").split(";")[0].strip().lower() != "text/plain"
+            or headers.get("content-encoding", "identity").lower() != "identity"
+            or not body or len(body) > ROBOTS_MAX_BYTES):
+        return None
+    # A bounded read can return a prefix on early EOF, before a Disallow rule.
+    length = headers.get("content-length")
+    if length is not None and str(length).strip() != str(len(body)):
+        return None
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeError:
+        return None
+    if "\x00" in text or "<" in text or not re.search(r"(?im)^[ \t]*user-agent[ \t]*:[ \t]*[^\s#]", text):
+        return None
+    return text
 
 
 def request_safe_url(url: str) -> str:
@@ -224,7 +245,6 @@ class Fetcher:
                 egress.SocksHTTPHandler(self.proxy), egress.SocksHTTPSHandler(self.proxy))
         else:
             self.opener = urllib.request.build_opener(NoRedirect)
-        self._robots: Dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
 
     # ---- network safety -------------------------------------------------
     def _addr_ok(self, host: str, port: int) -> Tuple[bool, str]:
@@ -316,17 +336,14 @@ class Fetcher:
         return status, hdrs, data
 
     def _robots_for(self, url: str) -> Tuple[Optional[urllib.robotparser.RobotFileParser], Optional[str], Optional[float]]:
-        p = urlparse(url)
-        host = p.netloc.lower()
+        origin = origin_of(url)
+        host = urlparse(url).netloc.lower()
         h = self._host(host)
-        now = self.clock()
-        status = h["robots_status"]
-        ttl = 3600 if status == 429 else 86400
-        if (status is not None and not 300 <= status < 400 and h["robots_fetched_at"] is not None
-                and now - h["robots_fetched_at"] < ttl):
-            text = h["robots_text"] or ""
+        cached = self.infra.execute("SELECT * FROM robots_cache WHERE origin=?", (origin,)).fetchone()
+        if cached and self.clock() - cached["fetched_at"] < (3600 if cached["status"] == 429 else 86400):
+            status, text = cached["status"], cached["rules"]
         else:
-            cur = origin_of(url) + "/robots.txt"
+            cur = origin + "/robots.txt"
             seen = set()
             try:
                 for hop in range(ROBOTS_REDIRECTS + 1):
@@ -337,9 +354,9 @@ class Fetcher:
                     if self.halted(target) or (self.request_cap is not None and self.requests >= self.request_cap):
                         return None, "robots_unreachable", None
                     self._throttle(target, None)
-                    status, headers, data = self._raw_get(cur, "text/plain", 500_000, 15)
+                    status, headers, data = self._raw_get(cur, "text/plain", ROBOTS_MAX_BYTES, 15)
                     if not 300 <= status < 400:
-                        text = data[:500_000].decode("utf-8", "replace") if status == 200 else ""
+                        text = robots_text(headers, data) if status == 200 else None
                         break
                     location = next((v.strip() for k, v in headers.items() if k.lower() == "location"), "")
                     if not location:
@@ -351,25 +368,29 @@ class Fetcher:
                 raise
             except Exception:
                 return None, "robots_unreachable", None
-            self.infra.execute("UPDATE host_state SET robots_text=?, robots_status=?, robots_fetched_at=? WHERE host=?",
-                               (text, status, self.clock(), host))
+            self.infra.execute("INSERT OR REPLACE INTO robots_cache(origin,status,fetched_at,rules) VALUES(?,?,?,?)",
+                               (origin, status, self.clock(), text))
         if status == 429:
             return None, "robots_unreachable", None
-        if status in (401, 403):
-            return None, "robots_forbidden", None            # conservative: treat as full disallow
-        if status != 200 and not 400 <= status < 500:
+        if 400 <= status < 500 and status not in (404, 410):
+            return None, "robots_forbidden", None  # keep 4xx out of transient 5xx evaluation retries
+        if status not in (200, 404, 410):
             return None, "robots_error", None
+        if status == 200 and not text:
+            return None, "invalid_robots", None
         rp = urllib.robotparser.RobotFileParser()
-        rp.parse(text.splitlines() if status == 200 else [])
+        try:
+            rp.parse(text.splitlines() if status == 200 else [])
+        except ValueError:
+            return None, "invalid_robots", None
         delay = rp.crawl_delay(USER_AGENT) or rp.crawl_delay("*")
         if h["crawl_delay"] != delay:
             self.infra.execute("UPDATE host_state SET crawl_delay=? WHERE host=?", (delay, host))
         return rp, None, float(delay) if delay else None
 
     def robots_sitemaps(self, origin: str) -> list:
-        host = urlparse(origin).netloc.lower()
-        h = self._host(host)
-        return re.findall(r"(?im)^\s*sitemap:\s*(\S+)", h["robots_text"] or "")
+        row = self.infra.execute("SELECT rules FROM robots_cache WHERE origin=?", (origin_of(origin),)).fetchone()
+        return re.findall(r"(?im)^\s*sitemap:\s*(\S+)", row["rules"] or "") if row else []
 
     def allowed(self, url: str) -> Tuple[bool, str]:
         ok, why = self._check_url(url)

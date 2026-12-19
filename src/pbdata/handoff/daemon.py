@@ -1,4 +1,4 @@
-"""Apply pending Qwen batches and publish the Pitchboard site."""
+"""Apply pending handoff batches and build the site. Publication requires opt-in."""
 import argparse
 from contextlib import closing, nullcontext
 import json
@@ -33,8 +33,8 @@ def database_phase(root, record, max_batches, clock):
                 replay.export_projection(svc, root, timeutil.iso(clock()))
 
 
-def run(root, site_repo, *, max_batches=None, no_deploy=False, clock=timeutil.utcnow,
-        build_site=site.build_site, alerts=deploy.dispatch_alerts, alerts_dry_run=False, cards_mode="auto",
+def run(root, site_repo, *, max_batches=None, no_deploy=True, clock=timeutil.utcnow,
+        build_site=site.build_site, alerts=deploy.dispatch_alerts, alerts_dry_run=True, cards_mode="auto",
         generate_card=cards.generate_card):
     started = clock()
     record = dict(started_at=timeutil.iso(started), batches_consumed=0, batches_failed=0, items_ok=0, facts_promoted=0,
@@ -62,18 +62,21 @@ def run(root, site_repo, *, max_batches=None, no_deploy=False, clock=timeutil.ut
                 item["error"] = str(exc) or type(exc).__name__
                 LOG.error("weekly card %s failed: %s", item["kind"], item["error"])
 
-    try:
-        options = {"after_build": generate_from_site_data} if kinds else {}
-        build_site(root, site_repo, today, record["site"], no_deploy=no_deploy, **options)
-    except (site.BuildError, deploy.DeployError) as exc:
-        record["site"]["error_code"] = str(exc)
-    except Exception as exc:
-        print(f"handoff site phase failed ({type(exc).__name__})", flush=True)
-        record["site"]["error_code"] = "site_phase_error"
-    try:
-        record["alerts_status"] = alerts(dry_run=True) if alerts_dry_run else alerts()
-    except Exception:
-        pass
+    if not (record.get("db_skip") or record.get("db_error") or record["batches_failed"]):
+        try:
+            options = {"after_build": generate_from_site_data} if kinds else {}
+            build_site(root, site_repo, today, record["site"], no_deploy=no_deploy, **options)
+        except (site.BuildError, deploy.DeployError) as exc:
+            record["site"]["error_code"] = str(exc)
+        except Exception as exc:
+            print(f"handoff site phase failed ({type(exc).__name__})", flush=True)
+            record["site"]["error_code"] = "site_phase_error"
+        else:
+            preview = alerts_dry_run is not False or no_deploy or not record["site"]["deploy_success"]
+            try:
+                record["alerts_status"] = alerts(dry_run=preview)
+            except Exception:
+                record["alerts_status"] = {"error": "alerts_failed"}
     record["finished_at"] = timeutil.iso(clock())
     if "error_code" in record["site"]:
         record["outcome"] = record["site"]["error_code"]
@@ -111,8 +114,13 @@ def main(argv=None, *, lock_held=False):
     parser.add_argument("--site-repo", type=Path, default=site.DEFAULT_REPO)
     parser.add_argument("--max-batches", type=int, help="maximum batches to apply (default: unlimited)")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-deploy", action="store_true")
-    parser.add_argument("--alerts-dry-run", action="store_true")
+    publication = parser.add_mutually_exclusive_group()
+    publication.add_argument("--no-deploy", action="store_true", help="build locally (default)")
+    publication.add_argument("--deploy", action="store_true", help="publish the verified build")
+    delivery = parser.add_mutually_exclusive_group()
+    delivery.add_argument("--alerts-dry-run", action="store_true", help="offline preview (default)")
+    delivery.add_argument("--send-alerts", action="store_true",
+                          help="dispatch alerts only after an explicit successful --deploy")
     parser.add_argument("--cards", choices=("auto", *cards.KINDS, "both", "none"), default="auto")
     args = parser.parse_args(argv)
     if args.max_batches is not None and args.max_batches < 0:
@@ -126,9 +134,9 @@ def main(argv=None, *, lock_held=False):
             if not available:
                 print("handoff daemon already running")
                 return 0
-            record = run(args.root, args.site_repo, max_batches=args.max_batches, no_deploy=args.no_deploy,
-                         alerts_dry_run=args.alerts_dry_run, cards_mode=args.cards)
-            return int(bool(record.get("db_error") or record["site"].get("error_code")))
+            record = run(args.root, args.site_repo, max_batches=args.max_batches, no_deploy=not args.deploy,
+                         alerts_dry_run=not args.send_alerts, cards_mode=args.cards)
+            return int(bool(record.get("db_error") or record["batches_failed"] or record["site"].get("error_code")))
     except Exception:
         print("handoff daemon error")
         return 1

@@ -7,7 +7,8 @@ import json
 from typing import Dict, List, Optional
 
 from ..ids import sha256_hex
-from .. import facts, timeutil
+from .. import deadlines, facts, timeutil
+from ..deadlines import deadline_bounds
 from ..collect import names
 
 # ontology chain: outlet/organizer -> call edition -> genre & eligibility -> pay/fee/rights -> deadline
@@ -39,26 +40,22 @@ def _fact_view(svc, f) -> dict:
 def _condition(svc, subject_ids: List[str], predicate: str) -> dict:
     """Return the condition cell. Call-level facts win over outlet-level ones. Conflicts are surfaced, not resolved."""
     for sid in subject_ids:
-        rows = svc.execute("SELECT * FROM pb_fact WHERE subject_id=? AND predicate=? AND superseded_at IS NULL ORDER BY recorded_at DESC",
+        rows = svc.execute("SELECT * FROM pb_fact WHERE subject_id=? AND predicate=? AND superseded_at IS NULL ORDER BY recorded_at DESC, rowid DESC",
                            (sid, predicate)).fetchall()
         if not rows:
             continue
         views = [_fact_view(svc, r) for r in rows]
-        conflict = any(v["conflict_group_id"] for v in views) and len({json.dumps(v["value"], sort_keys=True) for v in views}) > 1
+        if predicate == "deadline.closes_on":
+            # A newer withdrawal by one source cannot mask another source's live date.
+            views.sort(key=lambda v: v["value_state"] != "stated")
+        conflict = any(v["conflict_group_id"] for v in views) and len({
+            json.dumps(v["value"], sort_keys=True) for v in views if v["value_state"] not in facts.UNSTATED}) > 1
         best = views[0]
         st = best["value_state"]
         answer = ("conflict" if conflict else
                   "stated" if st == "stated" else "explicitly_none" if st == "explicitly_none" else "unknown")
         return {"answer": answer, "from": "call" if sid.startswith("call_") else "outlet", "facts": views}
     return {"answer": "unknown", "reason": "no fact collected (missing condition is NOT 'no restriction')", "facts": []}
-
-
-def deadline_bounds(v: dict):
-    tz = v.get("tz_source", "unknown")
-    off = v.get("utc_offset_hours")
-    if tz == "explicit" and off is None:
-        tz = "unknown"
-    return timeutil.deadline_interval(v["date"], tz, off, v.get("time"))
 
 
 def applicable_now(status: str, closes_on, now: dt.datetime, fresh_until: Optional[str]) -> str:
@@ -104,15 +101,10 @@ def build_payload(svc, call_id: str, now: Optional[dt.datetime] = None) -> dict:
     owner = svc.execute("SELECT canonical_name FROM %s WHERE %s=?" % (tbl, col), (owner_id,)).fetchone()
     owner_name = _display_name(svc, owner_id, owner["canonical_name"]) if owner else None
     aliases = [r[0] for r in svc.execute("SELECT alias_raw FROM pb_alias WHERE subject_id IN (?,?) ORDER BY alias_raw", (owner_id, call_id))]
-    conds = {p: _condition(svc, [call_id, owner_id], p) for p in CONDITIONS}
-    closes = None
-    cl = conds["deadline.closes_on"]
-    if cl["answer"] == "stated" and (cl["facts"][0]["value"] or {}).get("date"):
-        closes = cl["facts"][0]["value"]
-    elif cl["answer"] == "conflict":                     # conflicting deadlines: use the latest so we never hide a live call; flagged for review
-        closes = max((f["value"] for f in cl["facts"] if f["value"] and f["value"].get("date")), key=lambda v: v["date"], default=None)
-    elif c["edition_key"][:4].isdigit() and len(c["edition_key"]) == 10:
-        closes = {"date": c["edition_key"]}
+    # An outlet's placeholder deadline gap is not evidence about a specific edition.
+    conds = {p: _condition(svc, [call_id] if p == "deadline.closes_on" else [call_id, owner_id], p) for p in CONDITIONS}
+    closing = deadlines.resolve(conds["deadline.closes_on"]["facts"], c["edition_key"])
+    closes = closing.value if closing else None
     fresh = min([f["fresh_until"] for p in ("deadline.closes_on", "status.declared") for f in conds[p]["facts"] if f["fresh_until"]] or [None]) \
         if any(conds[p]["facts"] for p in ("deadline.closes_on", "status.declared")) else None
     history = [dict(r) for r in svc.execute("SELECT kind, from_status, to_status, basis, evidence_id, occurred_at, reason FROM pb_status_event "

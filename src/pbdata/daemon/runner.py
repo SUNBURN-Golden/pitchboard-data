@@ -97,7 +97,6 @@ class StageRunner:
                 report["stages"][stage] = {"status": "skipped_done"}
                 continue
             attempts = row["attempts"] if row is not None and row["status"] in ("running", "retry_wait") else 0
-            outcome = None
             while attempts < MAX_ATTEMPTS:
                 now = c.clock()
                 attempts += 1
@@ -133,9 +132,18 @@ class StageRunner:
                         outcome = {"status": "failed", "error": "%s: %s" % (type(e).__name__, e)}
                         break
                     self.sleep(BACKOFF_S[min(attempts, len(BACKOFF_S) - 1)])
+            else:
+                # A crash after reserving the final attempt left no successful checkpoint to resume from.
+                now = c.clock()
+                code = "attempts_exhausted"
+                detail = "interrupted stage exhausted its retry budget without completing"
+                c.infra.execute("UPDATE stage_run SET status='failed', finished_at=?, error_code=? WHERE run_key=?",
+                                (now, code, key))
+                self._fail(stage, code, detail, attempts, now)
+                outcome = {"status": "failed", "attempts": attempts, "error": code}
             report["stages"][stage] = outcome
             c.log("[daemon] %-20s %s" % (stage, json.dumps(outcome, ensure_ascii=False, default=str)[:300]))
-            if outcome and outcome["status"] == "failed":
+            if outcome["status"] == "failed":
                 report["stopped"] = "failed_at:" + stage      # later stages depend on this one; next run resumes here
                 break
         c.infra.execute("UPDATE runs SET finished_at=?, outcome=?, report=? WHERE run_id=?",

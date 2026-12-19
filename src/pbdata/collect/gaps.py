@@ -125,17 +125,20 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
             live = _live(svc, sid, pred)
             good = [f for f in live if f["value_state"] in ("stated", "explicitly_none")]
             gap = svc.execute("SELECT * FROM pb_gap WHERE subject_id=? AND predicate=? AND scope_ref='unspecified'", (sid, pred)).fetchone()
-            if good:
+            # A stated value can itself be disputed. Only the review decision
+            # clears the conflict, since links on the facts are immutable.
+            conflict = any(f["conflict_group_id"] and svc.execute(
+                "SELECT 1 FROM pb_conflict_group WHERE group_id=? AND resolved_at IS NULL",
+                (f["conflict_group_id"],)).fetchone() for f in live)
+            if conflict:
+                cls = "conflict"
+            elif good:
                 if gap and gap["state"] != "filled":
                     with transaction(svc):
                         svc.execute("UPDATE pb_gap SET state='filled', filled_fact_id=?, filled_evidence_id=?, resolved_at=? WHERE gap_id=?",
                                     (good[0]["fact_id"], good[0]["evidence_id"], now, gap["gap_id"]))
                 counts["filled"] += 1 if gap and gap["state"] != "filled" else 0
                 continue
-            if any(f["conflict_group_id"] and svc.execute(
-                    "SELECT 1 FROM pb_conflict_group WHERE group_id=? AND resolved_at IS NULL",
-                    (f["conflict_group_id"],)).fetchone() for f in live):
-                cls = "conflict"
             else:
                 raw_ids = inspected_raw_ids
                 cue = False
@@ -164,6 +167,10 @@ def compute_gaps(svc: sqlite3.Connection, outlet_id: str, target_id: str, now: s
                 if gap is None:
                     svc.execute("INSERT INTO pb_gap(gap_id,subject_type,subject_id,target_id,predicate,gap_class,state,importance,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                 (new_id("gap", int(timeutil.parse_iso(now).timestamp() * 1000)), st, sid, target_id, pred, cls, "open", importance, now))
+                elif gap["state"] == "filled" or (gap["state"] == "closed_absent" and conflict):
+                    # The old fill may have been withdrawn or challenged since the previous inspection.
+                    svc.execute("UPDATE pb_gap SET gap_class=?, state='open', filled_fact_id=NULL, filled_evidence_id=NULL, "
+                                "resolved_at=NULL WHERE gap_id=?", (cls, gap["gap_id"]))
                 elif gap["state"] in ("open", "blocked", "closed_absent"):
                     svc.execute("UPDATE pb_gap SET gap_class=? WHERE gap_id=?", (cls, gap["gap_id"]))
             if cls == "inaccessible":

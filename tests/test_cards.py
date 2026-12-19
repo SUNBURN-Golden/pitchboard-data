@@ -338,7 +338,7 @@ class CardDaemonTest(unittest.TestCase):
                 after_build(root / "overlaid-data")
 
             record = daemon.run(root, root, clock=lambda: now, build_site=build,
-                                alerts=lambda: None, generate_card=generate)
+                                alerts=lambda **kwargs: None, generate_card=generate)
             generate.assert_called_once_with("deadlines", THURSDAY, root / "overlaid-data",
                                              deadline_start=dt.date(2026, 11, 18), site_commit="a" * 40)
             self.assertTrue(record["cards"][0]["ok"])
@@ -374,8 +374,10 @@ class CardDaemonTest(unittest.TestCase):
                 finally:
                     after_build(root / "overlaid-data")
 
-            record = daemon.run(root, root, cards_mode="top10", build_site=build, alerts=lambda: 204,
+            alerts = Mock()
+            record = daemon.run(root, root, cards_mode="top10", build_site=build, alerts=alerts,
                                 generate_card=generate)
             self.assertEqual("deploy_fixture", record["outcome"])
-            self.assertEqual(204, record["alerts_status"])
+            self.assertIsNone(record["alerts_status"])
+            alerts.assert_not_called()
             self.assertTrue(record["cards"][0]["ok"])

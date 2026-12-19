@@ -105,7 +105,22 @@ def load_gold(path, checks):
         raise Stop("invalid_gold") from None
 
 
-def ledger_report(path, rows, checks):
+def prediction_days(paths, rows):
+    """UTC reservation days, including empty daily outputs. as_of can be KST."""
+    try:
+        days = {r["budget_day"] for r in rows if r.get("budget_day")}
+        if any(dt.date.fromisoformat(day).isoformat() != day for day in days):
+            raise ValueError()
+        for path in paths:
+            match = re.fullmatch(r"llm_extract_(\d{8})\.jsonl", Path(path).name)
+            if match and not Path(path).stat().st_size:
+                days.add(dt.datetime.strptime(match[1], "%Y%m%d").date().isoformat())
+        return days
+    except (TypeError, ValueError):
+        raise Stop("invalid_budget_day") from None
+
+
+def ledger_report(path, rows, checks, *, budget_days=None):
     if path is None or not Path(path).exists():
         return {"complete": False, "reason": "missing_ledger", "ceiling_usd": None}
     path = no_symlinks(path)
@@ -120,8 +135,9 @@ def ledger_report(path, rows, checks):
             if c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise Stop("invalid_ledger")
             has_calls = any(row["name"] == "provider_calls" for row in c.execute("PRAGMA table_info(attempts)"))
-            attempts = list(c.execute("SELECT id,day,reserved_usd,result,%s FROM attempts" %
-                                      ("provider_calls" if has_calls else "NULL AS provider_calls")))
+            query = "SELECT id,day,reserved_usd,result,%s FROM attempts" % (
+                "provider_calls" if has_calls else "NULL AS provider_calls")
+            attempts = [a for a in c.execute(query) if budget_days is None or a["day"] in budget_days]
             meta = dict(c.execute("SELECT key,value FROM meta"))
     except sqlite3.Error:
         raise Stop("invalid_ledger") from None
@@ -212,12 +228,13 @@ def field_metrics(pairs):
             "predicted_values": sum(len(p) for _, p in pairs), "tp": tp, "fp": fp, "fn": fn,
             "precision": tp / (tp + fp) if tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
+            "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None,
             "accuracy_end_to_end": sum(g == p for g, p in pairs) / len(pairs) if pairs else None,
             "reason": None if pairs else "missing_gold"}
 
 
-def plans_report(root, rows, checks):
-    days = {r.get("budget_day") for r in rows if r.get("budget_day")}
+def plans_report(root, rows, checks, *, budget_days=None):
+    days = prediction_days([], rows) if budget_days is None else budget_days
     selected, observed, reasons, ids = set(), set(), Counter(), set()
     found = False
     for day in sorted(days):
@@ -253,10 +270,24 @@ def score_shadow(paths, root, now, config, *, gold_path=None, ledger_path=None, 
     if not isinstance(config, dict):
         raise Stop("invalid_config")
     checks = {}
+    paths = list(paths)
     rows = load_rows(paths, checks)
     gold = load_gold(gold_path, checks)
-    ledger = ledger_report(ledger_path, rows, checks)
-    plans = plans_report(root, rows, checks)
+    days = prediction_days(paths, rows)
+    ledger = ledger_report(ledger_path, rows, checks, budget_days=days or None)
+    report = score_rows(rows, root, now, gold, checks, days, max_page_utf8_bytes)
+    for path in list(checks):
+        frozen_read(path, checks)
+    return dict(report, ledger=ledger, input_checksums=checks)
+
+
+def score_rows(rows, root, now, gold, checks, budget_days, max_page_utf8_bytes=24000):
+    """Score preloaded predictions against frozen evidence, without opening a ledger.
+
+    Batch callers can score multiple cohorts with shared checks and one snapshot.
+    Recheck all inputs with frozen_read before publishing.
+    """
+    plans = plans_report(root, rows, checks, budget_days=budget_days)
     exclusions, verified, repeats, seen = [], [], [], {}
     for row in rows:
         if row["outcome"] != "ok":
@@ -370,8 +401,6 @@ def score_shadow(paths, root, now, config, *, gold_path=None, ledger_path=None, 
     for f, counts in coverage.items():
         counts["coverage"] = counts["accepted"] / len(verified) if verified else None
         counts["targeted_coverage"] = counts["accepted_targeted"] / counts["targeted_pages"] if counts["targeted_pages"] else None
-    for path in list(checks):
-        frozen_read(path, checks)
     return {"schema": "pb-shadow-comparison-1", "scored_at_utc": now.isoformat(),
             "accuracy": {name: {model: boolean_metrics(pairs) for model, pairs in models.items()} for name, models in boolean.items()},
             "field_accuracy": {f: {m: field_metrics(pairs) for m, pairs in ms.items()} for f, ms in extracted.items()},
@@ -381,12 +410,11 @@ def score_shadow(paths, root, now, config, *, gold_path=None, ledger_path=None, 
                        "verified_unique_pages": len(verified), "repeat_attempts": len(repeats),
                        "changed_source_attempts": sum(bool(r.get("source_changed")) for r in rows), "conflict_fields": conflict_count, "second_opinions": second_count, "labeled_pages": sum(i["gold"] is not None for i in verified)},
             "planning": plans, "candidate_fills": dict(fills), "exclusions": exclusions, "repeat_attempt_ids": repeats,
-            "unmatched_gold": sum(k not in seen for k in gold), "ledger": ledger,
+            "unmatched_gold": sum(k not in seen for k in gold),
             "strata": [{"language": lang, "tier": tier, "pages": n, "field_coverage": dict(stratified_coverage[(lang, tier)])} for (lang, tier), n in sorted(strata.items())],
             "cohort": [{"attempt_id": i["row"]["attempt_id"], "identity": i["key"], "language": i["language"]} for i in verified],
             "runtime_commits": sorted({r.get("runtime_commit", "unknown") for r in rows}),
             "baseline_versions": sorted({(i["row"]["baseline"].get("extractor_version", "unknown"), i["row"]["baseline"].get("labeler_version", "unknown")) for i in verified}),
-            "input_checksums": checks,
             "notes": ["Agreement is not accuracy. Missing human gold leaves accuracy null (missing_gold).",
                       "Gap-targeted cohorts are biased toward weak fields; do not infer population accuracy.",
                       "Human labels must cover negatives and agreements as well as conflicts; small samples remain low-power.",

@@ -1,9 +1,12 @@
 """A live call deadline the same source no longer states is withdrawn on re-extraction (childbook.org membership drive)."""
 import datetime as dt
 import unittest
+from types import SimpleNamespace
 
-from pbdata.collect import promote, store
+from pbdata import timeutil
+from pbdata.collect import gaps, monitor, promote, store
 from pbdata.collect.parse import Doc, Segment
+from pbdata.daemon import project, questions, stages
 from pbdata.profiles import pitchboard as prof
 
 from helpers import add_outlet, add_revision, add_source, service
@@ -50,6 +53,39 @@ class WithdrawTests(unittest.TestCase):
         self.assertEqual((row[0], row[1]), ("not_stated_in_inspected_scope", promote.WITHDRAW_REASON))
         self.assertIsNotNone(row[2])  # history kept: the old fact is superseded, not deleted
         self.assertEqual(self.svc.execute("SELECT count(*) FROM pb_fact WHERE predicate='deadline.closes_on'").fetchone()[0], 2)
+
+    def test_withdrawal_suppresses_edition_key_fallback_and_reopens_gap(self):
+        now = "2026-11-02T00:00:00Z"
+        call = self.svc.execute("SELECT call_id FROM pb_call_edition").fetchone()[0]
+        self.assertEqual(project.build_payload(self.svc, call, timeutil.parse_iso(now))["applicable_now"], "yes")
+        self.svc.execute("INSERT INTO pb_gap(gap_id,subject_type,subject_id,predicate,gap_class,created_at) "
+                         "VALUES('g','call',?,'deadline.closes_on','not_extracted',?)", (call, now))
+        gaps.compute_gaps(self.svc, self.out, "fixture", now)
+        self.assertEqual(self.svc.execute("SELECT state FROM pb_gap WHERE gap_id='g'").fetchone()[0], "filled")
+        promote.promote_raw(self.svc, _raw(self.svc, self.sid, MEMBERSHIP, now, "h2"), now)
+        gaps.compute_gaps(self.svc, self.out, "fixture", now)
+        gap = self.svc.execute("SELECT state, filled_fact_id, resolved_at FROM pb_gap WHERE gap_id='g'").fetchone()
+        self.assertEqual(tuple(gap), ("open", None, None))
+        payload = project.build_payload(self.svc, call, timeutil.parse_iso(now))
+        self.assertEqual(payload["edition_key"], "2026-12-31")
+        self.assertIsNone(payload["closes_on"])
+        self.assertEqual(payload["applicable_now"], "unknown")
+        project.recompute(self.svc, now)
+        self.assertEqual(questions.answer_all(self.svc)["Q1_open_now"], [])
+        later = "2027-01-05T00:00:00Z"
+        self.assertEqual(monitor._quality(self.svc, timeutil.parse_iso(later))[0]["count"], 0)
+        self.assertEqual(stages.s_state_update(SimpleNamespace(svc=self.svc, clock=lambda: later))["closed_by_clock"], 0)
+
+    def test_withdrawal_does_not_mask_remaining_statement_for_same_call(self):
+        sid2 = add_source(self.svc, url="https://example.org/other", outlet=self.out)
+        now = "2026-11-02T00:00:00Z"
+        promote.promote_raw(self.svc, _raw(self.svc, sid2, CALL, now, "o1"), now)
+        now = "2026-11-03T00:00:00Z"
+        promote.promote_raw(self.svc, _raw(self.svc, self.sid, MEMBERSHIP, now, "h2"), now)
+        call = self.svc.execute("SELECT call_id FROM pb_call_edition").fetchone()[0]
+        payload = project.build_payload(self.svc, call, timeutil.parse_iso(now))
+        self.assertEqual(payload["closes_on"], "2026-12-31")
+        self.assertEqual(payload["conditions"]["deadline.closes_on"]["answer"], "stated")
 
     def test_same_deadline_kept(self):
         now = "2026-11-10T00:00:00Z"

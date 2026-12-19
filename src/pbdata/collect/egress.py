@@ -86,9 +86,9 @@ def configured_proxy() -> Optional[Tuple[str, int]]:
     return host, int(port)
 
 
-def preflight(timeout: float = 5.0) -> Tuple[str, int]:
-    """Handshake the configured proxy. Raise if unset, invalid, or down."""
-    proxy = configured_proxy()
+def preflight(timeout: float = 5.0, *, loopback_port: Optional[int] = None) -> Tuple[str, int]:
+    """Handshake the configured proxy, or probe a fixed local port for diagnostics."""
+    proxy = configured_proxy() if loopback_port is None else ("127.0.0.1", loopback_port)
     if proxy is None:
         raise ProxyConfigError("proxy_not_configured")
     sock = socket.create_connection(proxy, timeout)
