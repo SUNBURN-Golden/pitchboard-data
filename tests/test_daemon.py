@@ -4,10 +4,11 @@ import shutil
 import tempfile
 import unittest
 
-from pbdata import db, facts, statemachine
+from pbdata import db, facts, statemachine, timeutil
+from pbdata.collect import gaps, monitor
 from pbdata.model import FactInput
 from pbdata.daemon import project, questions, clips
-from pbdata.daemon.runner import DaemonLock, Ledger, RunContext, StageRunner
+from pbdata.daemon.runner import MAX_ATTEMPTS, DaemonLock, Ledger, RunContext, StageRunner
 from pbdata.daemon import stages as S
 from helpers import add_outlet, add_source, add_call, add_revision
 
@@ -40,6 +41,8 @@ class Env:
         return c
 
     def close(self):
+        self.svc.close()
+        self.infra.close()
         shutil.rmtree(self.root)
 
 
@@ -108,6 +111,74 @@ class PropagationTest(unittest.TestCase):
         st = e.svc.execute("SELECT status FROM pb_call_edition WHERE call_id=?", (call,)).fetchone()[0]
         self.assertEqual(st, "announced")
 
+    def test_legacy_key_without_deadline_evidence(self):
+        e = self.e
+        call = add_call(e.svc, e.out, key="2026-10-31", status="open")
+        payload = project.build_payload(e.svc, call, timeutil.parse_iso(e.now))
+        self.assertEqual((payload["closes_on"], payload["applicable_now"]), ("2026-10-31", "yes"))
+        e.now = "2026-11-02T00:00:00Z"
+        self.assertEqual(monitor._quality(e.svc, timeutil.parse_iso(e.now))[0]["count"], 1)
+        self.assertEqual(S.s_state_update(e.ctx())["closed_by_clock"], 1)
+
+    def test_later_deadline_protects_call_and_reopens_filled_gap_until_review(self):
+        e = self.e
+        call = add_call(e.svc, e.out, key="2026-11-12", status="open")
+
+        def deadline_gap():
+            gaps.compute_gaps(e.svc, e.out, "fixture", e.now)
+            return e.svc.execute("SELECT * FROM pb_gap WHERE predicate='deadline.closes_on' AND subject_id=?", (call,)).fetchone()
+
+        self.assertEqual(deadline_gap()["state"], "open")
+        later = fact(e.svc, e.sid, e.rev, call, "deadline.closes_on", {"date": "2027-01-01", "tz_source": "unknown"},
+                     "Deadline January 1", e.now)
+        self.assertEqual(deadline_gap()["state"], "filled")
+        sid = add_source(e.svc, url="https://example.org/other", outlet=e.out)
+        earlier = fact(e.svc, sid, add_revision(e.svc, sid), call, "deadline.closes_on",
+                       {"date": "2026-11-12", "tz_source": "unknown"}, "Deadline November 12", "2026-11-01T00:00:00Z")
+        e.now = "2026-12-20T00:00:00Z"
+        self.assertEqual(S.s_state_update(e.ctx())["closed_by_clock"], 0)
+        self.assertEqual(monitor._quality(e.svc, timeutil.parse_iso(e.now))[0]["count"], 0)
+        S.s_service_recompute(e.ctx())
+        payload = project.build_payload(e.svc, call, timeutil.parse_iso(e.now))
+        self.assertEqual((payload["status"], payload["closes_on"]), ("open", "2027-01-01"))
+        self.assertEqual(payload["conditions"]["deadline.closes_on"]["answer"], "conflict")
+        self.assertEqual(questions.answer_all(e.svc)["Q1_open_now"][0]["bucket"], "검수 필요(충돌)")
+        gap = deadline_gap()
+        self.assertEqual((gap["state"], gap["gap_class"]), ("open", "conflict"))
+        self.assertIsNone(gap["filled_fact_id"])
+        self.assertIsNone(gap["filled_evidence_id"])
+        self.assertIsNone(gap["resolved_at"])
+        self.assertEqual(deadline_gap()["gap_id"], gap["gap_id"])
+        e.svc.execute("INSERT INTO pb_review_decision(decision_id,kind,actor,rationale,created_at) "
+                      "VALUES('rd_test','resolve_conflict','test','verified date',?)", (e.now,))
+        facts.resolve_conflict(e.svc, earlier.conflict_group_id, "rd_test", later.fact_id, e.now)
+        filled = deadline_gap()
+        self.assertEqual((filled["state"], filled["filled_fact_id"]), ("filled", later.fact_id))
+
+    def test_conflicting_times_wait_through_latest_possible_instant(self):
+        e = self.e
+        call = add_call(e.svc, e.out, key="2026-11-12", status="open")
+        fact(e.svc, e.sid, e.rev, call, "deadline.closes_on", {"date": "2026-11-12", "tz_source": "unknown"},
+             "Deadline November 12", e.now)
+        sid = add_source(e.svc, url="https://example.org/early", outlet=e.out)
+        fact(e.svc, sid, add_revision(e.svc, sid), call, "deadline.closes_on",
+             {"date": "2026-11-12", "tz_source": "explicit", "utc_offset_hours": 9},
+             "Deadline November 12 KST", "2026-11-01T00:00:00Z")
+        e.now = "2026-11-13T11:59:59Z"
+        gaps.compute_gaps(e.svc, e.out, "fixture", e.now)
+        gap = e.svc.execute("SELECT state, gap_class FROM pb_gap WHERE subject_id=? AND predicate='deadline.closes_on'",
+                            (call,)).fetchone()
+        self.assertEqual(tuple(gap), ("open", "conflict"))
+        self.assertEqual(project.build_payload(e.svc, call, timeutil.parse_iso(e.now))["applicable_now"], "maybe")
+        self.assertEqual(monitor._quality(e.svc, timeutil.parse_iso(e.now))[0]["count"], 0)
+        self.assertEqual(S.s_state_update(e.ctx())["closed_by_clock"], 0)
+        e.now = "2026-11-13T12:00:00Z"
+        expired = monitor._quality(e.svc, timeutil.parse_iso(e.now))[0]
+        self.assertEqual(expired["count"], 1)
+        self.assertEqual(expired["examples"][0]["url"], "https://example.org/submit")
+        self.assertEqual(S.s_state_update(e.ctx())["closed_by_clock"], 1)
+        self.assertEqual(S.s_state_update(e.ctx())["closed_by_clock"], 0)
+
     def test_cancel_needs_evidence(self):
         e = self.e
         call = add_call(e.svc, e.out, key="2026-12-01")
@@ -162,6 +233,35 @@ class ClipTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
+    def test_interrupted_last_attempt_cannot_advance_dependent_stage(self):
+        e = Env()
+        self.addCleanup(e.close)
+        for status in ("running", "retry_wait"):
+            with self.subTest(status=status):
+                calls = []
+
+                def interrupted(c):
+                    calls.append("attempt")
+                    if len(calls) < MAX_ATTEMPTS:
+                        raise IOError("transient")
+                    raise KeyboardInterrupt
+
+                stages = [("first", interrupted), ("dependent", lambda c: calls.append("dependent"))]
+                with self.assertRaises(KeyboardInterrupt):
+                    StageRunner(e.ctx(status), stages, sleep=lambda s: None).run()
+                if status == "retry_wait":
+                    e.infra.execute("UPDATE stage_run SET status='retry_wait' WHERE run_id=?", (status,))
+                report = StageRunner(e.ctx(status), stages, sleep=lambda s: None).run()
+                self.assertEqual(calls, ["attempt"] * MAX_ATTEMPTS)
+                self.assertEqual(report["stopped"], "failed_at:first")
+                self.assertEqual(report["stages"]["first"]["status"], "failed")
+                self.assertEqual(e.infra.execute("SELECT outcome FROM runs WHERE run_id=?", (status,)).fetchone()[0],
+                                 "failed_at:first")
+                checkpoint = e.infra.execute("SELECT status, attempts, error_code FROM stage_run WHERE run_id=?", (status,)).fetchone()
+                self.assertEqual(tuple(checkpoint), ("failed", MAX_ATTEMPTS, "attempts_exhausted"))
+                failure = e.infra.execute("SELECT state, attempts, error_code FROM failure_queue WHERE subject_id=?", (status,)).fetchone()
+                self.assertEqual(tuple(failure), ("open", MAX_ATTEMPTS, "attempts_exhausted"))
+
     def test_retry_failure_queue_and_resume(self):
         e = Env()
         try:

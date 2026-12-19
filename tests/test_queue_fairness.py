@@ -2,6 +2,7 @@
 refresh gets a fixed share of leases, the refresh step leases only freshness jobs, budgets and the daily-window stop
 use wall-clock time, and lock holders are waited for instead of failing the run."""
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -11,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from pbdata import db
+from pbdata import db, timeutil
 from pbdata.collect import collector, scheduler
 from pbdata.collect.wiki import Api
 from pbdata.daemon import cli as daemon_cli
@@ -122,6 +123,61 @@ class Fairness(Base):
         collector.run(self.ctx(), log=None, lanes=("freshness",))
         self.assertEqual(["freshness"] * 4, [c for c, _ in self.handled])
         self.assertEqual(4, self.infra.execute("SELECT count(*) FROM job WHERE state='pending' AND budget_class='discovery'").fetchone()[0])
+
+    def test_oldest_share_survives_short_runs_and_new_high_priority_work(self):
+        for i in range(3):
+            scheduler.enqueue(self.infra, "fetch_page", "backfill", {"url": "old%d" % i}, "old%d" % i,
+                              -0.1, "2026-10-%dT01:00:00Z" % (29 + i))
+        for i in range(10):
+            scheduler.enqueue(self.infra, "fetch_page", "discovery", {"url": "new%d" % i}, "new%d" % i, 0.9, NOW)
+            collector.run(self.ctx(), max_jobs=1, log=None)
+        aged = [(i, url) for i, (_, url) in enumerate(self.handled, 1) if url.startswith("old")]
+        self.assertEqual(aged, [(5, "old0"), (10, "old1")])
+
+    def test_oldest_share_respects_host_wait_request_caps_and_live_calls(self):
+        old = "2026-10-29T01:00:00Z"
+        waiting = scheduler.enqueue(self.infra, "fetch_page", "discovery", {"url": "waiting"}, "wait", 0.1, old)
+        self.infra.execute("UPDATE job SET state='retry_wait', next_at='2026-11-27T01:00:00Z' WHERE job_id=?", (waiting,))
+        capped = scheduler.enqueue(self.infra, "fetch_page", "backfill", {"url": "capped"}, "cap", 0.1, old)
+        scheduler.enqueue(self.infra, "fetch_page", "discovery", {"url": "aged"}, "aged", 0.1, old)
+        for i in range(5):
+            scheduler.enqueue(self.infra, "fetch_page", "discovery", {"url": "new%d" % i}, "new%d" % i, 0.9, NOW)
+        ctx = self.ctx()
+        ctx.request_caps["backfill"] = 0
+        collector.run(ctx, max_jobs=4, log=None, freshness_every=0)
+        scheduler.enqueue(self.infra, "fetch_page", "freshness", {"url": "urgent"}, "live", scheduler.LIVE_CALL_REFRESH_PRIORITY, NOW)
+        collector.run(ctx, max_jobs=2, log=None, freshness_every=0)
+        self.assertEqual([url for _, url in self.handled[-2:]], ["urgent", "aged"])
+        self.assertEqual((self.state(waiting), self.state(capped)), ("retry_wait", "pending"))
+
+
+class JobCounts(Base):
+    def test_every_lease_has_one_outcome_and_report_matches_checkpoint(self):
+        def handle(ctx, payload, job):
+            name = job["idem_key"]
+            if name == "wait":
+                raise collector.HostWait(timeutil.iso_to_epoch(NOW) + 900)
+            if name in ("retry", "dead"):
+                raise RuntimeError("fixture")
+            if name == "skip":
+                return {"skipped": "permission"}
+            return {"outcome": "denied_robots" if name == "deny" else "ok"}
+
+        for i, name in enumerate(("ok", "skip", "deny", "wait", "retry", "dead", "extra")):
+            scheduler.enqueue(self.infra, "fixture", "discovery", {}, name, 0.9 - i / 10, NOW)
+        self.infra.execute("UPDATE job SET attempts=? WHERE idem_key='dead'", (scheduler.MAX_ATTEMPTS - 1,))
+        with patch.dict(collector.HANDLERS, {"fixture": handle}):
+            stats = collector.run(self.ctx(), max_jobs=6, log=None)
+        self.assertEqual(self.infra.execute("SELECT state FROM job WHERE idem_key='extra'").fetchone()[0], "pending")
+        report = self.infra.execute("SELECT report FROM runs WHERE run_id='run_t'").fetchone()[0]
+        self.assertEqual(json.loads(report), stats)
+        checkpoint = self.infra.execute("SELECT cursor FROM checkpoint WHERE run_id='run_t' AND name='last_job'").fetchone()[0]
+        expected = dict(leased=6, done=1, skipped=1, failed=1, deferred=1, retried=1, dead=1)
+        for name, count in expected.items():
+            self.assertEqual(stats["jobs_" + name], count)
+            self.assertEqual(json.loads(checkpoint)[name], count)
+        self.assertEqual(stats["job_errors"], 2)
+        self.assertEqual(stats["host_wait_deferred"], 1)
 
 
 class WallClock(Base):

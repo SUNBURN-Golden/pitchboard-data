@@ -8,7 +8,7 @@ import os
 import time
 from typing import Dict, List
 
-from .. import facts, timeutil
+from .. import deadlines, facts, timeutil
 from ..ids import sha256_hex, stable_id
 from ..model import ValidationError
 from .. import statemachine
@@ -205,15 +205,12 @@ def s_state_update(c: RunContext) -> dict:
                     continue
                 except ValidationError:
                     pass
-        closes = _live(c, cid, "deadline.closes_on")
-        cv = json.loads(closes["value_json"]) if closes is not None and closes["value_json"] else \
-            ({"date": call["edition_key"]} if len(call["edition_key"]) == 10 and call["edition_key"][:2] == "20" else None)
-        date = cv.get("date") if cv else None
         # An announced edition whose deadline already passed never opened in our records (no opens_on, or it was
         # missed); it must still close by clock, otherwise it stays "announced" forever (monitor expired_calls).
-        if st in ("announced", "open", "extended") and date:
-            _, latest = project.deadline_bounds(cv)
-            if nowdt > latest:                                  # past the latest possible instant in any timezone
+        if st in ("announced", "open", "extended"):
+            closing = deadlines.for_call(c.svc, call)
+            if closing and nowdt > closing.latest:
+                date = closing.value["date"]
                 statemachine.transition(c.svc, cid, "closed", "system_clock", now, "daemon", "deadline_passed (%s); pending source confirmation" % date)
                 moved["closed_by_clock"] += 1
                 continue

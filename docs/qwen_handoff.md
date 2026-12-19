@@ -1,38 +1,21 @@
-# Pitchboard handoff bot (Qwen) and daemon
+# Pitchboard handoff bot and daemon
 
-> **Owner order 2026-12-14 01:50 KST (준태님): Pitchboard stops using Codex and
-> uses only Qwen.** The handoff bot's default and only provider is Qwen
-> (`qwen4-max-preview`, endpoint `token-plan.maas.qwencloudapi.com`, key loaded
-> with `common.load_qwen_key()` from `/home/box/.qwen/token_plan_key`, never
-> printed or committed). The Codex provider, the Codex fallback of the DeepSeek
-> shadow, the Codex dev-pipeline lanes and the Codex CLI runner were removed
-> (`src/pbdata/collect/shadow/codex.py` is gone; the DeepSeek balance check now
-> lives in `balance.py`). Cron runs `scripts/qwen_bot.sh --provider qwen` at
-> 11:00 and 18:00 KST. Defaults went back to the pre-Codex values: 3 h time
-> budget, 4 workers, no daily call cap (`--daily-llm-calls N` still sets one).
-> Prompt, request messages, grounding checks and the batch/item format are
-> unchanged. Every item records `provider`, `model` and `returned_model`, every
-> call records `provider`, token usage and `seconds`, and each run record in
-> `usage.jsonl` carries `provider`, `model`, `targets_total` and `stopped`.
-> File and folder names (`handoff/qwen`, `config/qwen_bot.json`,
-> `scripts/qwen_bot.sh`, the item key `qwen`) are unchanged.
->
-> History: 2026-11-28 the bot moved from Qwen to Codex (PR #68); 2026-11-30
-> Codex budget mode (1 h, 2 workers, 60 calls a day, 18:00 only) until the
-> 2026-12-06 quota reset; 2026-12-14 back to Qwen only.
+Scheduled extraction uses DeepSeek (`deepseek-flash`). The legacy script,
+directory and item names still use `qwen` so existing batches remain readable.
+The handoff bot has no automatic fallback. The separate shadow experiment
+retains its documented fallback.
 
 The collection bot reads a temporary SQLite backup of the service DB. It
 selects active official sources and sources with live call deadlines, then
 fetches through Pitchboard's SOCKS5 egress and robots policy. It runs the
-deterministic rules and sends sanitized page text to Qwen for a second
+deterministic rules and sends sanitized page text to DeepSeek for a second
 opinion. A published batch contains the page records and a checksummed
 manifest. The daemon re-runs the rules on the stored text, applies the verified
 results to the service DB, updates its projection, and rebuilds the site from a
 committed Git tree with the evidence-backed overlay.
 
-Qwen is called over HTTPS with the key read from the token-plan key file.
 Pages are fetched in priority order on one thread and extracted on
-`--workers` (default 4) parallel Qwen calls. Because the bot holds the daily and
+`--workers` (default 4) parallel DeepSeek calls. Because the bot holds the daily and
 collector locks while it runs, a run stops dispatching new pages after
 `--time-budget` seconds (default 3 h; in-flight extractions finish, up to the
 45 s request timeout). Unvisited targets are taken first in the next run.
@@ -45,12 +28,11 @@ require the SOCKS5 proxy.
 The box runs in Asia/Seoul. The bot runs at 11:00 and 18:00 KST. The handoff daemon runs at
 13:00 KST.
 
-These are the proposed cron entries for the box operator.
+The [recovery manifest](../scripts/ops_bootstrap.py) includes these two jobs.
 
 ```cron
-# Pitchboard handoff bot (Qwen only, owner order 2026-12-14) / handoff daemon
-0 11,18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh --provider qwen # pb-qwen-bot
-0 13 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/handoff_daemon.sh # pb-handoff-daemon
+0 11,18 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/qwen_bot.sh --provider deepseek # pb-qwen-bot
+0 13 * * * PATH=/usr/local/bin:/usr/bin:/bin /workspace/pitchboard-data-main/scripts/handoff_daemon.sh --no-deploy --alerts-dry-run # pb-handoff-daemon
 ```
 
 ## Quota handling
@@ -85,7 +67,7 @@ the data root unless specified.
 | `handoff/qwen/inbox/` | Batches awaiting processing |
 | `handoff/qwen/processed/`, `handoff/qwen/failed/` | Batches with a terminal ledger entry |
 | `handoff/qwen/ledger.sqlite3` | One terminal state and outcome detail per batch |
-| `handoff/qwen/review/<batch_id>.json` | Rules agreement by field and advisory LLM (Qwen) values and evidence |
+| `handoff/qwen/review/<batch_id>.json` | Rules agreement by field and advisory LLM values and evidence |
 | `handoff/site_overlay.json` | Accepted source checks and verified call deadlines with evidence IDs |
 | `exports/projection_latest.json` | Refreshed service search projection |
 | `backups/pitchboard_kg.pre-qwen-handoff-*.sqlite3` | Up to 14 pre-write service backups |
@@ -103,20 +85,17 @@ occur after a successful probe are included in the batch.
 The handoff consumes pending batches oldest first. Replay rechecks the
 source registry and declines a stale observation if a newer successful raw
 already exists. A page with truncated text cannot withdraw deadlines based on unseen text.
-The site publishes verified deadlines and only advances outlet check dates
-when the outlet can be mapped by its official URLs. The build runs in a
-temporary directory using `git archive` from `/workspace/pitchboard-site`.
-Deployment requires the box's Python `blake3` module and runtime token at
-`/home/box/.secrets/pitchboard_cf_pages_token.txt`. Alerts dispatch uses
-`/home/box/.secrets/pitchboard_alerts_cron_secret` when present.
+The site overlay includes verified deadlines and only advances outlet check dates
+when the outlet can be mapped by its official URLs. The build uses a temporary
+directory and a committed Git tree from `/workspace/pitchboard-site`.
 
-The daemon accepts `--root`, `--site-repo`, `--max-batches`,
-`--dry-run`, `--no-deploy`, and `--alerts-dry-run`. Dry-run prints the
-pending batch IDs and committed site revision using local state. With `--no-deploy`, the daemon
-still runs the DB phase, builds and verifies the site, and dispatches alerts
-when configured. `--alerts-dry-run` sends the dispatch request with
-`dry_run=1` to suppress alert delivery. Dispatch logs the HTTP status and any
-short error code returned by the service.
+The daemon accepts `--root`, `--site-repo`, `--max-batches` and `--dry-run`.
+A dry run prints pending batch IDs and the local site revision without replay,
+building or publication. Normal runs default to `--no-deploy --alerts-dry-run`.
+The alert preview records a local result without loading credentials or
+contacting the dispatch service. Deployment requires explicit `--deploy`.
+Only an explicitly authorized `--send-alerts` after a successful deployment
+can contact the dispatch service. Neither opt-in belongs in scheduled jobs.
 
 ## Caps removed 2026-11-20
 
@@ -185,8 +164,8 @@ The wrappers use nonblocking exclusive locks on `locks/qwen_bot.lock` and
 `locks/handoff_daemon.lock`. The bot waits up to 30 minutes for the daily and
 collector locks and holds them through collection to reserve proxy access.
 For its DB phase, the daemon waits up to 30 minutes for the bot lock, then up
-to two hours for the daily, collector, and ontology daemon locks. The site
-phase still runs when the DB phase is skipped, using the last saved overlay.
+to two hours for the daily, collector, and ontology daemon locks. A skipped or failed
+DB phase or any failed batch prevents site building, card generation and alert dispatch.
 Updates to status are serialized by `handoff/status.lock`.
 
 A batch directory is published by renaming it after its manifest and items

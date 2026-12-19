@@ -1,5 +1,5 @@
 import base64
-from contextlib import closing, nullcontext, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import datetime as dt
 from email import policy as email_policy
@@ -132,12 +132,19 @@ class HandoffTest(unittest.TestCase):
 
         self.assertEqual([
             "handoff db phase failed (OperationalError)",
+            "handoff daemon db_phase_error",
+        ], logged.getvalue().splitlines())
+        self.assertEqual("db_phase_error", record["db_error"])
+        build.assert_not_called()
+        alerts.assert_not_called()
+        with redirect_stdout(io.StringIO()) as logged:
+            record = self.run_daemon(build_site=build, alerts=alerts, cards_mode="none")
+        self.assertEqual([
             "handoff site phase failed (ValueError)",
             "handoff daemon site_phase_error",
         ], logged.getvalue().splitlines())
-        self.assertEqual("db_phase_error", record["db_error"])
         self.assertEqual("site_phase_error", record["site"]["error_code"])
-        alerts.assert_called_once()
+        alerts.assert_not_called()
 
     def test_daemon_idempotency_and_review_only_values(self):
         item = self.item(qwen={"deadline": {"value": {"date": "2026-12-22", "timezone": None, "text": "December 22, 2026"},
@@ -184,8 +191,11 @@ class HandoffTest(unittest.TestCase):
         item = self.item()
         broken = self.publish(item, dict(item, page_text=None))
         valid = self.publish(item, seconds=1)
-        result = self.run_daemon()
+        build, alerts = Mock(), Mock()
+        result = self.run_daemon(build_site=build, alerts=alerts)
         self.assertEqual((1, 1), (result["batches_consumed"], result["batches_failed"]))
+        build.assert_not_called()
+        alerts.assert_not_called()
         self.assertTrue((self.folder / "failed" / broken.name).is_dir())
         self.assertEqual([(valid.name,)], self.rows("SELECT run_id FROM pb_raw_ref"))
         with closing(batch.readonly(self.folder / "ledger.sqlite3")) as ledger:
@@ -219,26 +229,27 @@ class HandoffTest(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE name='pb_qwen_handoff_receipt'").fetchone())
         self.assertEqual([(1,)], self.rows("SELECT count(*) FROM pb_raw_ref"))
 
-    def test_backup_failure_still_builds(self):
+    def test_backup_failure_stops_build_and_alerts(self):
         path = self.publish(self.item())
-        build = Mock()
+        build, alerts = Mock(), Mock()
         with patch.object(replay, "backup", side_effect=OSError("private details")):
-            result = self.run_daemon(build_site=build)
+            result = self.run_daemon(build_site=build, alerts=alerts)
         self.assertEqual("backup_failed", result["db_error"])
         self.assertEqual([], self.rows("SELECT * FROM pb_raw_ref"))
         self.assertFalse((self.folder / "ledger.sqlite3").exists())
         self.assertTrue(path.is_dir())
-        build.assert_called_once()
+        build.assert_not_called()
+        alerts.assert_not_called()
 
-    def test_busy_pipeline_still_builds_and_dispatches(self):
+    def test_busy_pipeline_skips_build_and_alerts(self):
         build, alerts = Mock(), Mock(return_value=204)
         with patch.object(status, "locks", return_value=nullcontext(False)):
             result = self.run_daemon(build_site=build, alerts=alerts)
         self.assertEqual("qwen_bot_busy", result["outcome"])
-        self.assertEqual(204, result["alerts_status"])
+        self.assertIsNone(result["alerts_status"])
         self.assertFalse((self.folder / "ledger.sqlite3").exists())
-        build.assert_called_once()
-        alerts.assert_called_once()
+        build.assert_not_called()
+        alerts.assert_not_called()
 
     def test_bot_caps_include_repairs_and_success_ledger(self):
         with closing(db.connect(self.live)) as svc:
@@ -656,11 +667,21 @@ class ApiTest(unittest.TestCase):
     def test_alerts_without_secret_are_quiet_and_offline(self):
         with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()) as logged:
             opener = Mock()
-            self.assertIsNone(deploy.dispatch_alerts(secret_file=Path(temp) / "absent", opener=opener))
+            self.assertIsNone(deploy.dispatch_alerts(secret_file=Path(temp) / "absent", opener=opener, dry_run=False))
             opener.assert_not_called()
             self.assertEqual("", logged.getvalue())
 
-    def test_alerts_headers_dry_run_and_safe_response_logging(self):
+    def test_dry_run_never_reads_credentials_or_opens_transport(self):
+        secret, opener = Mock(), Mock()
+        with patch.object(deploy, "direct_open") as direct:
+            for options in ({}, {"dry_run": True}, {"dry_run": None}, {"opener": opener}):
+                self.assertEqual({"dry_run": True, "dispatched": False},
+                                 deploy.dispatch_alerts(secret_file=secret, **options))
+            direct.assert_not_called()
+        secret.read_text.assert_not_called()
+        opener.assert_not_called()
+
+    def test_alerts_headers_explicit_opt_in_and_safe_response_logging(self):
         with tempfile.TemporaryDirectory() as temp:
             secret_file = Path(temp) / "secret"
             secret_file.write_text(SECRET)
@@ -674,7 +695,7 @@ class ApiTest(unittest.TestCase):
                     def opener(req, *, timeout):
                         self.assertEqual(60, timeout)
                         self.assertEqual("POST", req.get_method())
-                        self.assertEqual(deploy.ALERTS_URL + "?dry_run=1", req.full_url)
+                        self.assertEqual(deploy.ALERTS_URL, req.full_url)
                         self.assertEqual("PitchboardHandoffDaemon/1.0 (+https://pitchboard.soulbound.co.kr)",
                                          req.get_header("User-agent"))
                         self.assertEqual("application/json", req.get_header("Content-type"))
@@ -687,18 +708,33 @@ class ApiTest(unittest.TestCase):
                         response.status = code
                         return response
 
-                    self.assertEqual(code, deploy.dispatch_alerts(secret_file=secret_file, opener=opener, dry_run=True))
+                    self.assertEqual(code, deploy.dispatch_alerts(secret_file=secret_file, opener=opener, dry_run=False))
                     self.assertEqual(f"handoff alerts HTTP {code}{label}\n", logged.getvalue())
 
-    def test_daemon_cli_passes_alerts_dry_run_flag(self):
+    def test_daemon_cli_requires_explicit_opt_ins_and_successful_deploy(self):
         with tempfile.TemporaryDirectory() as temp:
-            alerts = Mock(return_value=204)
             run = daemon.run
-            with patch.object(daemon, "database_phase"), patch.object(daemon, "run", side_effect=lambda *args, **kwargs:
-                    run(*args, **kwargs, build_site=Mock(), alerts=alerts)):
-                self.assertEqual(0, daemon.main(["--root", temp, "--no-deploy", "--alerts-dry-run", "--cards", "none"],
-                                                lock_held=True))
-            alerts.assert_called_once_with(dry_run=True)
+            with patch.object(daemon, "run") as run_mock, redirect_stderr(io.StringIO()):
+                for flags in (["--alerts-dry-run", "--send-alerts"], ["--no-deploy", "--deploy"]):
+                    with self.assertRaises(SystemExit):
+                        daemon.main(["--root", temp, *flags], lock_held=True)
+                run_mock.assert_not_called()
+            for flags, success, preview in [
+                ([], False, True), (["--no-deploy", "--alerts-dry-run"], False, True),
+                (["--send-alerts"], False, True), (["--deploy"], True, True),
+                (["--deploy", "--send-alerts"], False, True), (["--deploy", "--send-alerts"], True, False),
+            ]:
+                with self.subTest(flags=flags, success=success):
+                    alerts = Mock(return_value=204)
+
+                    def build(root, repo, day, site_result, *, no_deploy):
+                        self.assertEqual("--deploy" not in flags, no_deploy)
+                        site_result["deploy_success"] = success
+
+                    with patch.object(daemon, "database_phase"), patch.object(daemon, "run",
+                            side_effect=lambda *args, **kwargs: run(*args, **kwargs, build_site=build, alerts=alerts)):
+                        self.assertEqual(0, daemon.main(["--root", temp, "--cards", "none", *flags], lock_held=True))
+                    alerts.assert_called_once_with(dry_run=preview)
 
 
 if __name__ == "__main__":

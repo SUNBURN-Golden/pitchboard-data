@@ -155,14 +155,15 @@ def alerts_error(response):
     return ""
 
 
-def dispatch_alerts(*, secret_file=ALERTS_SECRET, opener=None, dry_run=False):
+def dispatch_alerts(*, secret_file=ALERTS_SECRET, opener=None, dry_run=True):
+    if dry_run is not False:
+        return {"dry_run": True, "dispatched": False}
     error = ""
     try:
         secret = secret_file.read_text(encoding="utf-8").strip()
         if not secret:
             return None
-        url = ALERTS_URL + ("?dry_run=1" if dry_run else "")
-        req = urllib.request.Request(url, data=b"{}", headers={
+        req = urllib.request.Request(ALERTS_URL, data=b"{}", headers={
             "X-Pitchboard-Cron": secret, "Content-Type": "application/json", "Accept": "application/json",
             "User-Agent": USER_AGENT,
         })

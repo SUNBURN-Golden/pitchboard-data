@@ -35,11 +35,16 @@ def write_file(path, data):
 
 
 def atomic_json(path, value):
+    atomic_write(path, json_line(value))
+
+
+def atomic_write(path, data):
+    """Publish a private file, replacing the destination only after fsync."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + path.name + ".", delete=False) as output:
         temp = Path(output.name)
         try:
-            output.write(json_line(value))
+            output.write(data)
             output.flush()
             os.fsync(output.fileno())
             output.close()

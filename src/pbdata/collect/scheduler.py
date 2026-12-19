@@ -22,6 +22,8 @@ WEIGHTS = dict(novelty=0.30, gap=0.25, urgency=0.20, quality=0.15, cost=0.10, du
 # Refetch of a source backing a live open call that is due (expired fact or older-labeler label). Above the
 # largest value priority() can return (sum of positive weights = 0.90), so it is leased before any other work.
 LIVE_CALL_REFRESH_PRIORITY = 1.0
+OLDEST_EVERY = 5
+AGING_DAYS = 14
 
 
 def priority(novelty=0.0, gap_importance=0.0, urgency=0.0, quality=0.0, cost=0.0, duplication=0.0, failures=0) -> float:
@@ -120,24 +122,36 @@ def budget_add(infra, day: str, cls: str, resource: str, n: int) -> None:
 
 
 def lease_next(infra: sqlite3.Connection, now: str, allowed_classes: List[str], prefer: Optional[str] = None) -> Optional[sqlite3.Row]:
-    """Lease the highest-priority due job. With prefer (a budget class), that class is tried first and the others
-    only when it has nothing due: the run loop uses this to give freshness a fixed share of leases, because computed
-    refresh priorities (<= 0.285) sit below discovery/backfill (0.3-0.37) and starved for days (2026-11-26: 3,714
-    refresh URLs pending, 3 jobs done in a run)."""
+    """Try the preferred lane first. Reserve every fifth ordinary lease in each
+    eligible set for its oldest overdue job. Live-call refreshes always take priority.
+    Persist the position atomically so even short runs make progress on old work."""
     if not allowed_classes:
         return None
     order = [[prefer], allowed_classes] if prefer in allowed_classes else [allowed_classes]
     with transaction(infra):
-        row = None
         for classes in order:
             q = ",".join("?" * len(classes))
-            row = infra.execute("SELECT * FROM job WHERE state IN ('pending','retry_wait') AND (next_at IS NULL OR next_at<=?) AND budget_class IN (%s) "
-                                "ORDER BY priority DESC, created_at LIMIT 1" % q, [now] + list(classes)).fetchone()
+            due = ("SELECT * FROM job WHERE state IN ('pending','retry_wait') AND (next_at IS NULL OR next_at<=?) "
+                   "AND budget_class IN (%s) " % q)
+            params = [now] + list(classes)
+            row = infra.execute(due + "ORDER BY priority DESC, created_at LIMIT 1", params).fetchone()
             if row is not None:
                 break
-        if row is None:
+        else:
             return None
-        exp = timeutil.iso(timeutil.parse_iso(now) + dt.timedelta(seconds=LEASE_SECONDS))
+        stamp = timeutil.parse_iso(now)
+        if row["priority"] < LIVE_CALL_REFRESH_PRIORITY:
+            key = "ordinary_leases:" + ",".join(sorted(classes))
+            saved = infra.execute("SELECT cursor FROM checkpoint WHERE run_id='scheduler' AND name=?", (key,)).fetchone()
+            count = (json.loads(saved["cursor"])["count"] if saved else 0) + 1
+            if count % OLDEST_EVERY == 0:
+                cutoff = timeutil.iso(stamp - dt.timedelta(days=AGING_DAYS))
+                oldest = infra.execute(due + "AND created_at<? ORDER BY created_at, rowid LIMIT 1",
+                                       params + [cutoff]).fetchone()
+                if oldest is not None:
+                    row = oldest
+            checkpoint(infra, "scheduler", key, {"count": count}, now)
+        exp = timeutil.iso(stamp + dt.timedelta(seconds=LEASE_SECONDS))
         infra.execute("UPDATE job SET state='leased', lease_expires=?, attempts=attempts+1, updated_at=? WHERE job_id=?", (exp, now, row["job_id"]))
         return infra.execute("SELECT * FROM job WHERE job_id=?", (row["job_id"],)).fetchone()
 

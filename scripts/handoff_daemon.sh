@@ -6,7 +6,7 @@ ROOT=${PB_DATA_ROOT:-/workspace/pitchboard/data-root}
 export PYTHONPATH="$REPO/src"
 root_arg=false
 dry_run=false
-no_deploy=false
+no_deploy=true
 for arg in "$@"; do
   if $root_arg; then
     ROOT=$arg
@@ -17,6 +17,7 @@ for arg in "$@"; do
     --root) root_arg=true ;;
     --root=*) ROOT=${arg#--root=} ;;
     --dry-run) dry_run=true ;;
+    --deploy) no_deploy=false ;;
     --no-deploy) no_deploy=true ;;
   esac
 done
