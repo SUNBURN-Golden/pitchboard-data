@@ -29,7 +29,7 @@ LOGIN_RE = re.compile(r"(log ?in|sign ?in|로그인|member only|회원 전용|su
 CHALLENGE_RE = re.compile(r"(cf-challenge|just a moment\.\.\.|g-recaptcha|hcaptcha|are you (a )?human|verify you are human|access denied|captcha)", re.I)
 PASSWORD_RE = re.compile(r"<input[^>]+type=[\"']?password", re.I)
 TRACKING_PARAMS = {"share", "amp-share", "replytocom", "fbclid", "gclid"}
-BINARY_PAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".bmp", ".tif", ".tiff",
+BINARY_PAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic", ".heif", ".svg", ".ico", ".bmp", ".tif", ".tiff",
                           ".mp4", ".mov", ".webm", ".mp3", ".wav", ".zip", ".gz", ".rar", ".7z",
                           ".woff", ".woff2", ".ttf", ".css", ".js")
 
@@ -163,22 +163,31 @@ def junk_page_url(url: str) -> Optional[str]:
 # link words and were retried for days. A writing/publishing word anywhere in the path keeps the URL (Wick Poetry Center news).
 OFF_TOPIC_SECTION = re.compile(r"^(hr|human-?resources|people-and-culture|accounts-?payable|payroll|benefits|compensation|policyreg|"
                                r"academicpersonnel|academic-personnel|faculty-senate|facultyhandbook|admissions?(-aid)?|financial-?aid|"
+                               r"financial-?services|student-?accounts|touchnet|study-?abroad|international-?services|provost|"
                                r"tuition(-aid)?|bursar|registrar|housing|campus-living|residence-life|living-on-campus|dining|parking|"
                                r"athletics|alumni-and-giving|sustainability|procurement|purchasing|facilities)$")
-OFF_TOPIC_SLUG = re.compile(r"(academic-calendar|open-enrollment|flexible-spending|pay-range|payment-(options|plans|information)|e-payables|"
-                            r"invoice|thanksgiving-break|campus-closed|food-pantry|biometric|flu-shots?|loan-counseling|"
-                            r"residence-facilities-rates|fiscal-year-end)")
+OFF_TOPIC_SLUG = re.compile(r"(academic-calendar|open-enrollment|flexible-spending|pay-range|payment-?(options|plans?|information|access|portal|made)|"
+                            r"mpviewpayments|e-payables|invoice|thanksgiving-break|campus-closed|food-pantry|biometric|flu-shots?|"
+                            r"loan-counseling|residence-facilities-rates|fiscal-year-end|fafsa|"
+                            r"admissions?-(deadlines?|application)|transfer-admissions?|scholarship-?deadlines?|"
+                            r"summer[- ]camp|travel-out-reentry|f1-j1|j-1-scholars|h-1b)")
 EDU_OFF_TOPIC_SECTION = re.compile(r"^(calendars?|events?|news|[\w-]*important-dates[\w-]*|[\w-]*meeting-dates|[\w-]*calendars?(-[\w-]*)?|registrar[\w-]*)$")
+EDU_ADMIN_SUBDOMAIN = re.compile(r"(^|\.)(internationalservices|financialservices|bursar|registrar|admissions)\.")
+AUTH_SECTION = re.compile(r"^(sso|login|signin|sign-in|wp-login\.php|oauth2?)$")
+AUTH_QUERY = re.compile(r"(^|&)(redirect_to|destination|return_to|next|service)=", re.I)
+# /cas is a CAS login only with a return query or a login/logout leaf; /cas/ itself is often College of Arts & Sciences.
+CAS_LOGIN_LEAF = re.compile(r"^(login|logout)$")
+WEBMAIL_HOSTS = {"mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com"}
 WRITING_PATH = re.compile(r"(poe[mt]|poetry|literar|fiction|essay|writ|manuscript|submi|antholog|magazine|review|journal|press|(?<![a-z])books?(?![a-z])|novel|"
                           r"prize|award|contest|competition|call-for|fellowship|residenc(y|ies)|chapbook|story|stories|translat|"
                           r"문학|공모|투고|원고|소설|시인|평론)", re.I)
 
 
-# Web-shop listings (Shopify /products/ and /collections/, WooCommerce /product/ and /product-category/, cart/checkout/account).
+# Web-shop listings (Shopify /products/ and /collections/, WooCommerce /product/ and /product-category/, Wix /product-page/, cart/checkout/account).
 # 11-27: one coffeehousepress.org sitemap walk registered 662 book product and collection pages; a 429 halted the host and all
 # of them sat in sources_never_fetched (1028, up from 549). A book title ("poetry", "stories", "write") does not make a product
 # page a call, so WRITING_PATH does not rescue these; only a call word in the slug does (a contest entry product).
-STOREFRONT_SECTION = re.compile(r"^(products?|collections|product-category|product-tag|cart|checkout|checkouts|account)$")
+STOREFRONT_SECTION = re.compile(r"^(products?|product-page|collections|product-category|product-tag|cart|checkout|checkouts|account)$")
 STOREFRONT_CALL_WORD = re.compile(r"(contest|competition|prize|award|submi|call-for|open-call|fellowship|residenc(y|ies)|"
                                   r"공모|투고|응모)", re.I)
 
@@ -198,6 +207,10 @@ def storefront_page_url(url: str) -> bool:
     return not STOREFRONT_CALL_WORD.search(path)
 
 
+def _is_edu_host(host: str) -> bool:
+    return host.endswith(".edu") or bool(re.search(r"\.ac\.[a-z]{2}$", host)) or (host.endswith(".pantheonsite.io") and "-edu" in host)
+
+
 def off_topic_page_url(url: str) -> Optional[str]:
     """'off_topic_path' for a URL in an institutional section that never carries a writing call, else None."""
     try:
@@ -206,16 +219,21 @@ def off_topic_page_url(url: str) -> Optional[str]:
         return None
     if not p.scheme:
         return "relative_url"
+    host = (p.hostname or "").lower()
+    if host in WEBMAIL_HOSTS:
+        return "off_topic_path"
     if storefront_page_url(url):
         return "off_topic_path"     # same deprioritized_reason (schema CHECK); storefront_page_url tells them apart
     path = unquote(p.path).lower()
+    segs = [s for s in re.split(r"/+", path) if s and s not in ("index.php",)]
+    if segs and (AUTH_SECTION.match(segs[0]) or ("login" in segs[0] and AUTH_QUERY.search(p.query))
+                 or (segs[0] == "cas" and (AUTH_QUERY.search(p.query) or (len(segs) > 1 and CAS_LOGIN_LEAF.match(segs[1]))))):
+        return "off_topic_path"
     if WRITING_PATH.search(path):
         return None
-    segs = [s for s in re.split(r"/+", path) if s and s not in ("index.php",)]
     if any(OFF_TOPIC_SECTION.match(s) for s in segs) or OFF_TOPIC_SLUG.search(path):
         return "off_topic_path"
-    host = (p.hostname or "").lower()
-    if (host.endswith(".edu") or re.search(r"\.ac\.[a-z]{2}$", host)) and any(EDU_OFF_TOPIC_SECTION.match(s) for s in segs):
+    if _is_edu_host(host) and (EDU_ADMIN_SUBDOMAIN.search(host) or any(EDU_OFF_TOPIC_SECTION.match(s) for s in segs)):
         return "off_topic_path"
     return None
 
