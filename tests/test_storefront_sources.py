@@ -17,7 +17,8 @@ class Classifier(unittest.TestCase):
         for u in (SHOP + "/products/you", SHOP + "/products/written-after-a-massacre-in-the-year-2018",
                   SHOP + "/collections/poetry", SHOP + "/collections/all?page=3", SHOP + "/en/products/the-stories",
                   SHOP + "/cart", SHOP + "/account/login", "https://example.com/product/a-poetry-anthology/",
-                  "https://example.com/product-category/books/fiction/"):
+                  "https://example.com/product-category/books/fiction/",
+                  "https://www.bigtablepublishing.com/product-page/the-essential-doug-holder"):
             self.assertTrue(storefront_page_url(u), u)
             self.assertEqual("off_topic_path", off_topic_page_url(u), u)
 

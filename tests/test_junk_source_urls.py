@@ -26,7 +26,7 @@ class JunkPageURLTests(unittest.TestCase):
                 self.assertEqual(strip_tracking_params(variant), board + "#section")
 
     def test_binary_suffixes_use_path_and_keep_guideline_documents(self):
-        for path in ("image.JPEG", "image.png", "logo%2Esvg", "movie.webm", "sound.mp3", "file.tar.gz", "font.woff2", "main.js"):
+        for path in ("image.JPEG", "image.png", "banner.avif", "photo.heic", "logo%2Esvg", "movie.webm", "sound.mp3", "file.tar.gz", "font.woff2", "main.js"):
             self.assertEqual(junk_page_url(ORIGIN + "/" + path + "?size=2"), "binary_asset", path)
         for path in ("rules.pdf", "rules.hwp", "rules.doc", "rules.docx", "board?file=image.png", "view?shareholder=1"):
             self.assertIsNone(junk_page_url(ORIGIN + "/" + path), path)

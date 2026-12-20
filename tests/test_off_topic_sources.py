@@ -19,7 +19,19 @@ class Classifier(unittest.TestCase):
                   EDU + "/index.php/admissions/news/admissions-updates-november-2021", EDU + "/facultyhandbook/academic-calendar",
                   EDU + "/today/news/food-pantry-opens-east-liverpool-campus", EDU + "/artscollege/calendar", EDU + "/stark/event/thanksgiving-break-campus-closed-4",
                   "https://utulsa.edu/about/offices/bursar/payment-plans/", "https://www.swansea.ac.uk/admissions/application-deadlines/",
-                  "https://irishwritersunion.org/payment-options/"):
+                  "https://irishwritersunion.org/payment-options/",
+                  "https://live-www-kent-edu-9.pantheonsite.io/ashtabula/news/2024-25-fafsa-updates",
+                  "https://live-www-kent-edu-9.pantheonsite.io/ashtabula/admissions-deadlines-and-more-internal",
+                  "https://live-www-kent-edu-9.pantheonsite.io/provost/curriculum/policy-updates",
+                  "https://www.weber.edu/financialservices/howtoviewpaymentsmade.html",
+                  "https://www.weber.edu/touchnet/mpviewpayments.html",
+                  "https://www.weber.edu/studyabroad/payments.html",
+                  "https://www.weber.edu/wildcatstorespaymentplan/",
+                  "https://internationalservices.georgetown.edu/travel/travel-out-reentry-f1-j1-students/travel-f-j-faqs/",
+                  "https://sfcenter.ku.edu/cas?destination=/awards-funding",
+                  "https://heinleinsociety.org/heinleinlogin/?redirect_to=https%3A%2F%2Fheinleinsociety.org%2F2026",
+                  "https://mail.google.com/mail/u/0",
+                  "https://www-s3-live.kent.edu/s3fs-root/s3fs-public/file/2026%20PEAK%20Summer%20Camp%20Parent%20Handbook.pdf"):
             self.assertEqual("off_topic_path", off_topic_page_url(u), u)
         self.assertEqual("relative_url", off_topic_page_url("/blog/engagements_hub_category/currently-open/"))
 
@@ -29,7 +41,9 @@ class Classifier(unittest.TestCase):
                   EDU + "/magazine/wksu-celebrates-70-years-radio-excellence", "https://www.nashwaakreview.ca/calendar",
                   "https://example.org/news/open-call", "https://example.org/events/reading", "https://www.narrativemagazine.com/submission-guidelines",
                   "https://www.vassar.edu/english/news/creative-writing-prize", "https://example.edu/admissions/creative-writing-mfa",
-                  "https://www.arko.or.kr/board/view/4053?cid=1"):
+                  "https://www.arko.or.kr/board/view/4053?cid=1",
+                  "https://live-www-kent-edu-9.pantheonsite.io/wick/news/poetry-prize-2027",
+                  "https://admissions.example.edu/creative-writing-prize"):
             self.assertIsNone(off_topic_page_url(u), u)
 
 
