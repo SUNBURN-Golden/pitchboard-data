@@ -29,6 +29,7 @@ class Classifier(unittest.TestCase):
                   "https://www.weber.edu/wildcatstorespaymentplan/",
                   "https://internationalservices.georgetown.edu/travel/travel-out-reentry-f1-j1-students/travel-f-j-faqs/",
                   "https://sfcenter.ku.edu/cas?destination=/awards-funding",
+                  "https://example.edu/cas/login?service=https://example.edu/",
                   "https://heinleinsociety.org/heinleinlogin/?redirect_to=https%3A%2F%2Fheinleinsociety.org%2F2026",
                   "https://mail.google.com/mail/u/0",
                   "https://www-s3-live.kent.edu/s3fs-root/s3fs-public/file/2026%20PEAK%20Summer%20Camp%20Parent%20Handbook.pdf"):
@@ -43,7 +44,10 @@ class Classifier(unittest.TestCase):
                   "https://www.vassar.edu/english/news/creative-writing-prize", "https://example.edu/admissions/creative-writing-mfa",
                   "https://www.arko.or.kr/board/view/4053?cid=1",
                   "https://live-www-kent-edu-9.pantheonsite.io/wick/news/poetry-prize-2027",
-                  "https://admissions.example.edu/creative-writing-prize"):
+                  "https://admissions.example.edu/creative-writing-prize",
+                  "https://www.bu.edu/cas/",
+                  "https://www.bu.edu/cas/academics/creative-writing/",
+                  "https://www.kent.edu/cas/english/creative-writing-mfa"):
             self.assertIsNone(off_topic_page_url(u), u)
 
 

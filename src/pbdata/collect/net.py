@@ -173,8 +173,10 @@ OFF_TOPIC_SLUG = re.compile(r"(academic-calendar|open-enrollment|flexible-spendi
                             r"summer[- ]camp|travel-out-reentry|f1-j1|j-1-scholars|h-1b)")
 EDU_OFF_TOPIC_SECTION = re.compile(r"^(calendars?|events?|news|[\w-]*important-dates[\w-]*|[\w-]*meeting-dates|[\w-]*calendars?(-[\w-]*)?|registrar[\w-]*)$")
 EDU_ADMIN_SUBDOMAIN = re.compile(r"(^|\.)(internationalservices|financialservices|bursar|registrar|admissions)\.")
-AUTH_SECTION = re.compile(r"^(cas|sso|login|signin|sign-in|wp-login\.php|oauth2?)$")
+AUTH_SECTION = re.compile(r"^(sso|login|signin|sign-in|wp-login\.php|oauth2?)$")
 AUTH_QUERY = re.compile(r"(^|&)(redirect_to|destination|return_to|next|service)=", re.I)
+# /cas is a CAS login only with a return query or a login/logout leaf; /cas/ itself is often College of Arts & Sciences.
+CAS_LOGIN_LEAF = re.compile(r"^(login|logout)$")
 WEBMAIL_HOSTS = {"mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com"}
 WRITING_PATH = re.compile(r"(poe[mt]|poetry|literar|fiction|essay|writ|manuscript|submi|antholog|magazine|review|journal|press|(?<![a-z])books?(?![a-z])|novel|"
                           r"prize|award|contest|competition|call-for|fellowship|residenc(y|ies)|chapbook|story|stories|translat|"
@@ -224,7 +226,8 @@ def off_topic_page_url(url: str) -> Optional[str]:
         return "off_topic_path"     # same deprioritized_reason (schema CHECK); storefront_page_url tells them apart
     path = unquote(p.path).lower()
     segs = [s for s in re.split(r"/+", path) if s and s not in ("index.php",)]
-    if segs and (AUTH_SECTION.match(segs[0]) or ("login" in segs[0] and AUTH_QUERY.search(p.query))):
+    if segs and (AUTH_SECTION.match(segs[0]) or ("login" in segs[0] and AUTH_QUERY.search(p.query))
+                 or (segs[0] == "cas" and (AUTH_QUERY.search(p.query) or (len(segs) > 1 and CAS_LOGIN_LEAF.match(segs[1]))))):
         return "off_topic_path"
     if WRITING_PATH.search(path):
         return None
