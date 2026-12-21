@@ -26,10 +26,14 @@ export TMPDIR=$OPS/tmp
 
 cd "$REPO"
 
-# Box restores have left this experiment root at 0755; the runner requires 0700.
-if [ -d "$ROOT" ] && [ -O "$ROOT" ]; then
-  chmod 0700 "$ROOT"
-fi
+# Box restores have left the experiment root and its output folders at 0755;
+# the runner requires 0700 on each and otherwise stops with unsafe_path
+# (2026-12-21 06:15 run). Heal only real directories we own, never symlinks.
+for dir in "$ROOT" "$ROOT/data" "$ROOT/data/shadow" "$ROOT/data/shadow/source_text"; do
+  if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then
+    chmod 0700 "$dir"
+  fi
+done
 
 if ! python3 -m pbdata.collect.egress wait; then
   echo "$(date -Is) socks5 proxy unavailable; skipping shadow run"
