@@ -986,6 +986,25 @@ class ServiceHashContractTests(Harness):
         self.assertEqual(result["source_content_hash"], common.source_content_hash(new))
 
 
+    def test_byte_only_change_with_same_text_is_not_source_changed(self):
+        old, new = HTML, HTML.replace(b"</html>", b"<!-- nonce 8f2a --></html>")
+        doc_text = page(body=new).doc().text()
+        self.assertEqual(page(body=old).doc().text(), doc_text)
+        target = planner.plan(export(candidate(content_hash=common.source_content_hash(old),
+                                               text_hash=common.digest(doc_text))))["targets"][0]
+        result = self.run_page(page=page(body=new), target=target)
+        self.assertEqual(result["outcome"], "ok")
+        self.assertIs(result["source_changed"], False)
+        self.assertEqual(result["source_content_hash"], common.source_content_hash(new))
+
+    def test_byte_change_with_different_text_hash_stays_changed(self):
+        old, new = HTML, HTML.replace(b"</html>", b"<!-- nonce 8f2a --></html>")
+        target = planner.plan(export(candidate(content_hash=common.source_content_hash(old),
+                                               text_hash="0" * 64)))["targets"][0]
+        result = self.run_page(page=page(body=new), target=target)
+        self.assertIs(result["source_changed"], True)
+
+
 class CacheIdentityTests(Harness):
     def test_final_url_collision_creates_a_distinct_snapshot(self):
         from pbdata.collect.shadow import policy, source_cache

@@ -114,6 +114,21 @@ def _stop_code(exc):
     return str(exc) if str(exc) in RECORD_STOPS else "provider_error"
 
 
+
+def source_changed(target, content_hash, text_sha256):
+    """True only when the page the model saw differs from the service observation.
+
+    Live refetches often differ in raw bytes (nonces, session tokens, timestamps)
+    while the extracted document text is identical. The service text_hash is the
+    same normalized text digest as the attempt's text_sha256 (the planner already
+    treats a match as the same source), so a text match means the rules values
+    still describe this page and the comparison stays valid.
+    """
+    if not target or not target.get("content_hash") or target["content_hash"] == content_hash:
+        return False
+    text_hashes = {t.get("text_hash") for t in target.get("targets") or () if isinstance(t, dict)}
+    return text_sha256 not in text_hashes
+
 class ShadowRunner:
     def __init__(self, config=CONFIG, clock=utcnow, balance_gate=None):
         self.config_path, self.clock = config, clock
@@ -200,7 +215,7 @@ class ShadowRunner:
                           "text_sha256": digest(doc.text()), "parser_version": PARSER_VERSION,
                           "source_cache_key": cache_id,
                           "source_observed_at_utc": getattr(page, "observed_at_utc", "") or now.isoformat(),
-                          "source_changed": bool(target and target.get("content_hash") and target["content_hash"] != page.source_content_hash),
+                          "source_changed": source_changed(target, page.source_content_hash, digest(doc.text())),
                           "prompt_sha256": PROMPT_HASH, "schema_sha256": SCHEMA_HASH,
                           "config_sha256": config_hash, "config_snapshot": config,
                           "runtime_commit": runtime_commit(), "as_of": as_of,
