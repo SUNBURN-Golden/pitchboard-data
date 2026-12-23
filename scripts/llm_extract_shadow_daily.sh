@@ -9,7 +9,10 @@ ROOT=${PB_SHADOW_ROOT:-/workspace/pitchboard-llm-shadow}
 CFG=${PB_SHADOW_CONFIG:-$HOME/.config/pitchboard/llm_extract.json}
 OPS=${PB_SHADOW_OPS:-$HOME/.local/state/pitchboard-llm-shadow}
 SERVICE_DB=${PB_SERVICE_DB:-/workspace/pitchboard/data-root/service_db/pitchboard_kg.sqlite3}
-LIMIT=${PB_SHADOW_LIMIT:-40}
+# The planner offered ~200 not_extracted URL groups per day (12-18..12-21)
+# while a 40 cap left most unread; there is no call or cost cap since
+# 2026-11-20, so read the full daily plan up to 200 groups.
+LIMIT=${PB_SHADOW_LIMIT:-200}
 LOG=${PB_SHADOW_LOG:-$OPS/cron.log}
 
 install -d -m 0700 "$OPS" "$OPS/tmp" "$OPS/pycache"
