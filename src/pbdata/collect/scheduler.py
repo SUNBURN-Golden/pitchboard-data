@@ -8,6 +8,7 @@ import json
 import math
 import os
 import random
+import re
 import sqlite3
 from typing import Dict, List, Optional
 
@@ -206,6 +207,33 @@ def collapse_duplicates(infra: sqlite3.Connection, now: str) -> int:
             infra.executemany("UPDATE job SET state='done', result=?, lease_expires=NULL, updated_at=? WHERE job_id=? "
                               "AND state IN ('pending','retry_wait')", drop)
     return len(drop)
+
+
+# 12-23: Korean board index pages are refreshed daily and their new posts are queued as backfill 'link' fetches, but
+# those sit at priority <= 0.33 behind sitemap (0.38) and gap_fill (>= 0.31, re-queued every run) work. A post such as
+# LTI korea bbsIdx=16062 (application period to 2027-01-15) was queued on 2026-12-08 and was still unfetched 15 days
+# later, while every later copy of the job was collapsed into it. A board detail page that has never been fetched is
+# the one place a new call is announced, so it is lifted above the backfill backlog (below live-call refreshes).
+BOARD_DETAIL_RE = re.compile(
+    r"boardView\.do|/board/view/|[?&]mode=view(?:&|$)|[?&]act=view(?:&|$)|/community/notice/\d+", re.I)
+BOARD_DETAIL_FIRST_FETCH_PRIORITY = 0.5
+
+
+def prioritize_unfetched_board_details(infra: sqlite3.Connection, svc: sqlite3.Connection, now: str) -> int:
+    """Raise queued first fetches of never-fetched board detail pages above the backfill backlog."""
+    fetched = {u for (u,) in svc.execute("SELECT DISTINCT url FROM pb_raw_ref")}
+    fetched |= {u for (u,) in svc.execute("SELECT DISTINCT final_url FROM pb_raw_ref WHERE final_url IS NOT NULL")}
+    ups = []
+    for r in infra.execute("SELECT job_id, payload, priority FROM job WHERE state IN ('pending','retry_wait') "
+                           "AND kind='fetch_page' AND budget_class='backfill' AND priority < ?",
+                           (BOARD_DETAIL_FIRST_FETCH_PRIORITY,)).fetchall():
+        url = json.loads(r["payload"]).get("url") or ""
+        if url and url not in fetched and BOARD_DETAIL_RE.search(url):
+            ups.append((BOARD_DETAIL_FIRST_FETCH_PRIORITY, now, r["job_id"]))
+    if ups:
+        with transaction(infra):
+            infra.executemany("UPDATE job SET priority=?, updated_at=? WHERE job_id=?", ups)
+    return len(ups)
 
 
 def finish(infra, job_id: str, result: dict, now: str) -> None:
