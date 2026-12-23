@@ -292,7 +292,7 @@ class InputSafetyTests(unittest.TestCase):
         self.assertIn("scripts/llm_extract_shadow_export.py", text)
         self.assertIn("scripts/llm_extract_shadow_batch.py", text)
         self.assertIn("pbdata.collect.egress wait", text)
-        self.assertIn("PB_SHADOW_LIMIT:-40", text)
+        self.assertIn("PB_SHADOW_LIMIT:-200", text)
         self.assertIn("chmod 0700", text)
         self.assertIn('"$ROOT/data/shadow/source_text"', text)
         self.assertIn('[ ! -L "$dir" ]', text)
