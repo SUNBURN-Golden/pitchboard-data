@@ -682,6 +682,9 @@ def run(ctx: Ctx, max_jobs: Optional[int] = None, log=print, time_budget_s: Opti
     collapsed = scheduler.collapse_duplicates(ctx.infra, now)
     if collapsed:
         ctx.bump("duplicate_jobs_collapsed", collapsed)
+    boosted = scheduler.prioritize_unfetched_board_details(ctx.infra, ctx.svc, now)
+    if boosted:
+        ctx.bump("board_detail_first_fetch_prioritized", boosted)
     crash_after = int(os.environ.get("PB_CRASH_AFTER_LEASE", "0")) or None
     counters = dict.fromkeys(("leased", "done", "skipped", "failed", "deferred", "retried", "dead"), 0)
     ctx.infra.execute("INSERT OR IGNORE INTO runs(run_id,started_at) VALUES(?,?)", (ctx.run_id, now))
