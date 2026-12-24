@@ -29,6 +29,7 @@ periods have status unknown. Multiple distinct calls: null all call-specific fie
 Author compensation is pay; entry fees, prizes, grants and awards are not pay.
 Missing/ambiguous information is null. Every retained field needs one exact 1-280
 character quote copied from a single segment of page_text, without normalization.
+Segments are separated by newline characters: a quote must never contain a newline.
 Never quote contact details. Evidence must support the whole value. No evidence => null.
 All six keys must appear, each null or {"value": <object>, "quote": <string>}.
 Value schemas (all listed keys required; no other keys):

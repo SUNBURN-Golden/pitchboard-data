@@ -742,8 +742,13 @@ class SchemaShapeTests(unittest.TestCase):
         old_hash = digest(dumps({"version": schema.VERSION, "evidence_version": "verbatim-2.1",
                                  "value_keys": {k: sorted(v) for k, v in schema.VALUE_KEYS.items()}}))
         self.assertNotEqual(schema.SCHEMA_HASH, old_hash)
-        self.assertEqual(schema.PROMPT_HASH, "6d3f511a279d2197669e79caa5bb1fae2a34c6588140bc4f518a4c5c2493bacd")
+        self.assertEqual(schema.PROMPT_HASH, "610acc62e20075bdaa2ae31143fb142e998e13dac7ac20128a589c83500b337b")
         self.assertEqual(schema.VERSION, "pb-shadow-3")
+
+    def test_prompt_forbids_newlines_in_quotes(self):
+        # Segments are joined by newlines in page_text; quotes spanning lines are rejected
+        # as cross_segment_quote, so the prompt must say so explicitly.
+        self.assertIn("a quote must never contain a newline", schema.PROMPT)
 
     def test_hash_distinguishes_list_unwrapping_from_previous_shape_version(self):
         old_hash = digest(dumps({"version": "pb-shadow-2", "evidence_version": "verbatim-2.1",
