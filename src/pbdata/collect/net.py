@@ -211,6 +211,14 @@ def _is_edu_host(host: str) -> bool:
     return host.endswith(".edu") or bool(re.search(r"\.ac\.[a-z]{2}$", host)) or (host.endswith(".pantheonsite.io") and "-edu" in host)
 
 
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
 def off_topic_page_url(url: str) -> Optional[str]:
     """'off_topic_path' for a URL in an institutional section that never carries a writing call, else None."""
     try:
@@ -220,6 +228,10 @@ def off_topic_page_url(url: str) -> Optional[str]:
     if not p.scheme:
         return "relative_url"
     host = (p.hostname or "").lower()
+    # 12-26: a CMS placeholder host with no dot ("http://default/event/...", 49 links on christs.cam.ac.uk) is not a
+    # public site: every fetch ends robots_unreachable, and the rows sat in sources_never_fetched (152 -> 222).
+    if host and "." not in host and host != "localhost" and not _is_ip_literal(host):
+        return "off_topic_path"
     if host in WEBMAIL_HOSTS:
         return "off_topic_path"
     if storefront_page_url(url):
