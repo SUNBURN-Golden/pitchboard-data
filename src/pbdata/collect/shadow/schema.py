@@ -215,12 +215,16 @@ def validator(version):
     raise Stop("unsupported_schema")
 
 
-# Shadow-only closure phrasing the rules CLOSED_RE misses: a call noun as subject, then "is/are (now|currently) closed"
-# in the same sentence ("Submissions for print and online are currently closed.", "The ... Contest for 2026-2027 is now
-# closed."). Used only to ground an LLM "closed" verdict (and to make an LLM "open" verdict stricter); the live rules
-# profile is unchanged and any disagreement with rules still goes to review_conflicts.
+# Shadow-only closure phrasing the rules CLOSED_RE misses: a call noun as subject, then "is/are/has/have
+# (now|currently) closed|ended|on hiatus" in the same sentence ("Submissions for print and online are currently
+# closed.", "SERIES SUBMISSIONS ... HAVE ENDED", "The ... Award is on hiatus"). Also "<Name> is currently closed
+# for submissions". Used only to ground an LLM "closed" verdict (and to make an LLM "open" verdict stricter); the
+# live rules profile is unchanged and any disagreement with rules still goes to review_conflicts.
 _LLM_CLOSED_SUBJECT = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period|contest|competition|prize|award|call)\b"
-                                 r"[^.!?\n]{0,80}?\b(?:is|are|has been|have been)\s+(?:now\s+|currently\s+)?closed\b", re.I)
+                                 r"[^.!?\n]{0,80}?\b(?:has been|have been|is|are|has|have)\s+(?:now\s+|currently\s+)?(?:closed|ended|on hiatus)\b", re.I)
+_LLM_CLOSED_FOR = re.compile(r"\b(?:is|are)\s+(?:now\s+|currently\s+)?closed\s+(?:for|to)\s+(?:(?:new|all)\s+)?(?:submissions|entries|applications|pitches)\b", re.I)
+# Past submission window: a call noun, then "were/was open|accepted" within ~40 chars, plus year-explicit dates.
+_LLM_PAST_WINDOW = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period)\b.{0,40}?\b(?:were|was)\s+(?:open|accepted)\b", re.I)
 
 
 _SIM_EN_CUE = re.compile(r"simultaneous(?:ly)?|concurrent(?:ly)?|multiple submissions|submitted? (?:elsewhere|to (?:other|another|any other))|"
@@ -279,7 +283,8 @@ def support_reason(field, value, quote, doc, as_of):
         return None
     if field == "open_call":
         status = value["status"]
-        negative = prof.CLOSED_RE.search(quote) or _LLM_CLOSED_SUBJECT.search(quote) or re.search(r"\bnot\b.{0,25}\b(open|accepting)\b", quote, re.I)
+        negative = (prof.CLOSED_RE.search(quote) or _LLM_CLOSED_SUBJECT.search(quote) or _LLM_CLOSED_FOR.search(quote)
+                    or re.search(r"\bnot\b.{0,25}\b(open|accepting)\b", quote, re.I))
         if status != "not_call" and prof.non_writing(quote, prof.writing_submission_context(doc)):
             return "unsupported_status"
         if status == "open":
@@ -295,7 +300,10 @@ def support_reason(field, value, quote, doc, as_of):
             if prof.CLOSED_RE.search(doc.text()) or prof.status_cancel_match(doc.text()):
                 return "ambiguous_status"
         elif status == "closed":
-            if not negative and not any(h.iso < as_of and prof.DEADLINE_CUE.search(quote) for h in find_dates(quote)):
+            years = [h.iso for h in find_dates(quote) if h.year_explicit]
+            past_window = bool(_LLM_PAST_WINDOW.search(quote) and years and all(d < as_of for d in years))
+            if (not negative and not past_window
+                    and not any(h.iso < as_of and prof.DEADLINE_CUE.search(quote) for h in find_dates(quote))):
                 return "unsupported_status"
         elif status == "cancelled":
             if not prof.status_cancel_match(quote):

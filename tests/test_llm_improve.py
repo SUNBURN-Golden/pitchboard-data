@@ -1110,8 +1110,65 @@ class ClosedSubjectTests(OpenCallAuditTests):
             self.assertIsNone(fields["open_call"], q)
             self.assertEqual(reasons["open_call"], "unsupported_status")
 
+    def test_closed_named_subject_closed_for_submissions_accepted(self):
+        q = "The White Review is currently closed for submissions, but we will reopen in the new year."
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+        self.assertIsNotNone(fields["open_call"], q)
+        self.assertNotIn("open_call", reasons)
+
+    def test_closed_past_submission_window_accepted(self):
+        q = "Submissions were open from 15 March 2019 to 1 May 2019"
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+        self.assertIsNotNone(fields["open_call"], q)
+        self.assertNotIn("open_call", reasons)
+
+    def test_closed_have_ended_accepted(self):
+        q = "SERIES SUBMISSIONS FOR THE 2027 WRITERS GUILD AWARDS HAVE ENDED"
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+        self.assertIsNotNone(fields["open_call"], q)
+        self.assertNotIn("open_call", reasons)
+
+    def test_closed_award_on_hiatus_accepted(self):
+        q = "NOTE: The Black Orchid Novella Award is on hiatus for a year. Check back for news about the next contest."
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+        self.assertIsNotNone(fields["open_call"], q)
+        self.assertNotIn("open_call", reasons)
+
+    def test_closed_rhodes_scholarship_still_rejected_as_non_writing(self):
+        q = "Applications for the Rhodes Scholarship are now closed."
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, q, rej)
+        self.assertIsNone(fields["open_call"], q)
+        self.assertEqual(reasons["open_call"], "unsupported_status")
+
+    def test_closed_past_window_with_future_date_still_rejected(self):
+        for q in ("Submissions were open from 15 March 2027 to 1 May 2027",
+                  "Submissions were open from 15 March 2019 to 1 May 2027"):
+            rej = {}
+            fields, reasons = self.run_oc(self.CL, q, q, rej)
+            self.assertIsNone(fields["open_call"], q)
+            self.assertEqual(reasons["open_call"], "unsupported_status")
+
+    def test_closed_hiatus_without_call_noun_still_rejected(self):
+        q = "the museum is on hiatus"
+        rej = {}
+        fields, reasons = self.run_oc(self.CL, q, q, rej)
+        self.assertIsNone(fields["open_call"], q)
+        self.assertEqual(reasons["open_call"], "unsupported_status")
+
     def test_open_verdict_rejected_when_quote_says_closed(self):
         q = "Submissions for our open reading period are currently closed."
         rej = {}
         fields, reasons = self.run_oc(self.OP, q, q, rej)
         self.assertIsNone(fields["open_call"])
+
+    def test_open_verdict_rejected_when_named_subject_closed_for_submissions(self):
+        q = "Submissions are now open. The White Review is currently closed for submissions."
+        rej = {}
+        fields, reasons = self.run_oc(self.OP, q, q, rej)
+        self.assertIsNone(fields["open_call"])
+        self.assertEqual(reasons["open_call"], "unsupported_status")
