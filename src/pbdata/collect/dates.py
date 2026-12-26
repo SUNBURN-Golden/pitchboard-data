@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import re
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 from ..timeutil import TZ_ABBR
 
@@ -25,7 +25,7 @@ PATTERNS = [
     ("dmy", re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(%s)\.?,?\s+(20\d{2}|19\d{2})\b" % MON_RE, re.I)),
 ]
 # end-of-range pieces that inherit the start's year: "~ 10. 31." / "~ 10월 31일" / "- November 15"
-RANGE_TAIL_KO = re.compile(r"[~∼–\-]\s*(?:(\d{1,2})\s*[./월]\s*(\d{1,2})\s*(?:일|\.)?)")
+RANGE_TAIL_KO = re.compile(r"[~∼–\-]\s*(?:(\d{1,2})\s*[./월]\s*(\d{1,2})\s*(?:일|\.))")
 # "2026. 9. 14.(월) 10:00 ~ 10. 16.(금)": the start may carry a weekday and a 24h time before the range separator
 RANGE_TAIL = re.compile(r"^(?:[\s.)(월화수목금토일a-zA-Z가-힣]|(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)){0,14}?[~∼–\-]\s*(\d{1,2})\s*[./월]\s*(\d{1,2})\s*(?:일|\.)?")
 # 24h clock ("18:00까지", "23:59:59 (KST)"); only read when no am/pm time is present
@@ -40,8 +40,19 @@ TIME24_RE = re.compile(r"(?<![\d:.])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?![\
 # Korean hour clock ("18시까지", "오후 3시", "밤 11시 59분"); a bare hour is read only when it is unambiguous 24h (13-23),
 # and words that merely start with 시 (시간, 시상, 시행, 시집, 시민, ...) are not times
 TIME_KO_RE = re.compile(r"(?:(오전|오후|낮|밤|저녁|새벽|아침)\s*)?(?<![\d:.])(\d{1,2})\s*시(?![간대민청장상행즌리집조작각점])(?:\s*(\d{1,2})\s*분)?")
-TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b(?:\s*\(?(%s)\)?)?" % "|".join(TZ_ABBR), re.I)
+TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.m\.|p\.m\.|(?:a\.?m|p\.?m)\b)(?:\s*\(?(%s)\)?)?" % "|".join(TZ_ABBR), re.I)
 TZ_RE = re.compile(r"\b(%s)\b" % "|".join(TZ_ABBR))
+# Allowable gap between a pre-date time and its date: e.g. "11:59 p.m. EST on Friday, Feb. 5, 2027",
+# "17:00 Friday 8 January 2027", "6pm GMT deadline on Friday 29 January 2027", "5pm | May 30, 2024".
+PRE_TIME_GAP = re.compile(
+    r"^\s*(?:\)\s*)?"
+    r"(?:\(?\s*(?:%s|ET|CT|MT|PT|BST|CET|CEST|IST|AEST|AEDT|Eastern|Central|Mountain|Pacific|Korean|Japan|London|UK|US|local)"
+    r"(?:\s+(?:Standard|Daylight|Summer)?\s*Time)?\s*\)?\s*)?"
+    r"(?:(?:deadline|closing|due|on|of|by|or\s+postmarked\s+by)\s+)*"
+    r"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)\.?,?\s*)?"
+    r"[,|:\s]*$" % "|".join(TZ_ABBR),
+    re.I,
+)
 
 
 @dataclasses.dataclass
@@ -87,6 +98,44 @@ def _ko_hour(s: str) -> Optional[str]:
     elif not (13 <= hh <= 23):
         return None                          # bare '3시' / '10시' could be either half of the day
     return "%02d:%02d" % (hh, mm)
+
+
+def _pre_time(pre: str) -> Tuple[Optional[str], Optional[str]]:
+    """Read a time (and optional explicit tz) written immediately before a date, stopping at range/clause boundaries."""
+    cut = max(pre.rfind("~"), pre.rfind("∼"), pre.rfind("–"), pre.rfind("부터"),
+              pre.rfind("\n"), pre.rfind(";"), pre.rfind("?"), pre.rfind("!"))
+    if cut >= 0:
+        pre = pre[cut + 1:]
+    ms = list(TIME_RE.finditer(pre))
+    if ms:
+        t = ms[-1]
+        between = pre[t.end():]
+        if PRE_TIME_GAP.match(between):
+            hh, mm, ap = int(t.group(1)), int(t.group(2) or 0), t.group(3).lower().replace(".", "")
+            if 1 <= hh <= 12:
+                hh = hh % 12 + (12 if ap == "pm" else 0)
+                tz = t.group(4).upper() if t.group(4) else None
+                if tz is None:
+                    z = TZ_RE.search(between)
+                    if z:
+                        tz = z.group(1)
+                return "%02d:%02d" % (hh, mm), tz
+    ms24 = list(TIME24_RE.finditer(pre))
+    if ms24:
+        t24 = ms24[-1]
+        between = pre[t24.end():]
+        if PRE_TIME_GAP.match(between):
+            z = TZ_RE.search(between)
+            return "%02d:%02d" % (int(t24.group(1)), int(t24.group(2))), (z.group(1) if z else None)
+    msk = list(TIME_KO_RE.finditer(pre))
+    if msk:
+        tk = msk[-1]
+        between = pre[tk.end():]
+        if PRE_TIME_GAP.match(between):
+            ko = _ko_hour(tk.group(0))
+            if ko:
+                return ko, None
+    return None, None
 
 
 def year_by_weekday(month: int, day: int, weekday: int, ref_years: Iterable[int]) -> Optional[int]:
@@ -169,6 +218,13 @@ def find_dates(text: str, ref_years: Optional[Iterable[int]] = None) -> List[Dat
             z = TZ_RE.search(window)
             if z:
                 h.tz = z.group(1)
+        if h.time is None:
+            prev_end = hits[i - 1].end if i > 0 else 0
+            pt, ptz = _pre_time(text[max(prev_end, h.start - 55):h.start])
+            if pt:
+                h.time = pt
+                if h.tz is None and ptz:
+                    h.tz = ptz
         if h.tz in TZ_ABBR:
             h.offset = float(TZ_ABBR[h.tz])
     return hits
