@@ -223,6 +223,15 @@ def validator(version):
 _LLM_CLOSED_SUBJECT = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period|contest|competition|prize|award|call)\b"
                                  r"[^.!?\n]{0,80}?\b(?:has been|have been|is|are|has|have)\s+(?:now\s+|currently\s+)?(?:closed|ended|on hiatus)\b", re.I)
 _LLM_CLOSED_FOR = re.compile(r"\b(?:is|are)\s+(?:now\s+|currently\s+)?closed\s+(?:for|to)\s+(?:(?:new|all)\s+)?(?:submissions|entries|applications|pitches)\b", re.I)
+# Heading form: a call noun, then a dash/colon and "(currently|now) closed" ("Call for Submissions - Currently Closed",
+# "Poetry Submissions: Closed").
+_LLM_CLOSED_HEADING = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period|call for [a-z]+)\s*"
+                                 r"[-–—:|]\s*(?:now\s+|currently\s+)?closed\b", re.I)
+# A call deadline that "has passed": the deadline must be tied to a call noun ("The application deadline for the 2026
+# Knight-Risser Prize has passed."); a bare "The deadline has passed." stays unsupported.
+_LLM_DEADLINE_PASSED = re.compile(r"\b(?:(?:submission|application|entry|nomination|contest|competition|prize|award)s?\s+deadline"
+                                  r"|deadline\s+(?:for|to)\s+(?:submit|submissions?|entries|enter|apply|applications?|nominations?))\b"
+                                  r"[^.!?\n]{0,80}?\b(?:has|have)\s+(?:now\s+|already\s+)?passed\b", re.I)
 # Past submission window: a call noun, then "were/was open|accepted" within ~40 chars, plus year-explicit dates.
 _LLM_PAST_WINDOW = re.compile(r"\b(?:submissions?|entries|applications?|nominations?|reading period)\b.{0,40}?\b(?:were|was)\s+(?:open|accepted)\b", re.I)
 
@@ -284,6 +293,7 @@ def support_reason(field, value, quote, doc, as_of):
     if field == "open_call":
         status = value["status"]
         negative = (prof.CLOSED_RE.search(quote) or _LLM_CLOSED_SUBJECT.search(quote) or _LLM_CLOSED_FOR.search(quote)
+                    or _LLM_CLOSED_HEADING.search(quote) or _LLM_DEADLINE_PASSED.search(quote)
                     or re.search(r"\bnot\b.{0,25}\b(open|accepting)\b", quote, re.I))
         if status != "not_call" and prof.non_writing(quote, prof.writing_submission_context(doc)):
             return "unsupported_status"
