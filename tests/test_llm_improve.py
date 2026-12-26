@@ -1160,6 +1160,29 @@ class ClosedSubjectTests(OpenCallAuditTests):
         self.assertIsNone(fields["open_call"], q)
         self.assertEqual(reasons["open_call"], "unsupported_status")
 
+    def test_closed_heading_and_deadline_passed_accepted(self):
+        for q in ("Call for Submissions - Currently Closed", "Poetry Submissions: Closed",
+                  "The application deadline for the 2026 Knight-Risser Prize has passed.",
+                  "The deadline for submissions has now passed."):
+            rej = {}
+            fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+            self.assertIsNotNone(fields["open_call"], q)
+            self.assertNotIn("open_call", reasons)
+
+    def test_closed_bare_or_unrelated_deadline_passed_still_rejected(self):
+        for q in ("The deadline has passed.", "The office deadline for parking permits has passed.",
+                  "Gift shop - currently closed"):
+            rej = {}
+            fields, reasons = self.run_oc(self.CL, q, "Literary magazine. " + q, rej)
+            self.assertIsNone(fields["open_call"], q)
+            self.assertEqual(reasons["open_call"], "unsupported_status")
+
+    def test_open_verdict_rejected_when_heading_says_closed(self):
+        q = "Submissions - currently closed"
+        rej = {}
+        fields, reasons = self.run_oc(self.OP, q, q, rej)
+        self.assertIsNone(fields["open_call"])
+
     def test_open_verdict_rejected_when_quote_says_closed(self):
         q = "Submissions for our open reading period are currently closed."
         rej = {}
