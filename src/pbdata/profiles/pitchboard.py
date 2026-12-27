@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple
 from ..collect.dates import MD_WD_KO, find_dates
 from ..collect.parse import Doc, Link, Segment
 
-EXTRACTOR_VERSION = "pb-rules-10"  # 10: "always open" needs a submission subject; admissions and graphic-art pages are not writing calls;  9: a board post's 마감일/게시기간 metadata line is not a deadline;  8: academic meeting/conference deadline lines are not writing deadlines;  7: explicit submission-fee payment instructions can state a fee without an amount
+EXTRACTOR_VERSION = "pb-rules-11"  # 11: a 협약기간 (grant agreement period) line is not a deadline;  10: "always open" needs a submission subject; admissions and graphic-art pages are not writing calls;  9: a board post's 마감일/게시기간 metadata line is not a deadline;  8: academic meeting/conference deadline lines are not writing deadlines;  7: explicit submission-fee payment instructions can state a fee without an amount
 LABELER_VERSION = "pb-labels-8"    # 8: admissions / graphic-art pages are not writing calls;  7: board 마감일/게시기간 metadata is not a deadline (re-labels and re-extracts live calls);  6: academic meeting/conference pages are not writing calls;  5: "review" alone does not make a literary body;  4: an open call needs writing context (title/heading/URL cue or a literary body); 3: non-writing titles block rules-only calls
 OCR_EXTRACTOR = "ocr:tesseract+rules"
 
@@ -350,6 +350,17 @@ BOARD_META_LINE = re.compile(r"^\s*(?:조회수?|등록일|작성일|작성자|�
 BOARD_META_SPAN = 3
 
 
+# 12-28: "나. 협약기간 : 협약체결일로부터 ~ 2029.3.31.까지" is how long the grant agreement runs, not when applications close
+# (ARKO cid=1811403: its real 제출기한 2026-12-01 had passed, but the 협약기간 end kept the call open until 2029).
+AGREEMENT_PERIOD_LINE = re.compile(r"^\s*(?:[가-힣\d]{1,2}\s*[.)]\s*)?(?:[□ㅇ◦○\-–*]\s*)?협약\s*기간\s*[:：]")
+AGREEMENT_LINE_SUBMISSION = re.compile(r"접수|마감|제출|신청|응모|deadline|submit", re.I)
+
+
+def agreement_period_line(text: str) -> bool:
+    """True when the segment is a 협약기간 (grant agreement period) line that states no submission deadline itself."""
+    return bool(AGREEMENT_PERIOD_LINE.match(text)) and not AGREEMENT_LINE_SUBMISSION.search(text)
+
+
 def board_posting_period(segments, i: int) -> bool:
     """True when segment i is a bare 마감일/게시기간 date line inside a board post's metadata block."""
     if not POSTING_PERIOD_LINE.match(segments[i].text):
@@ -400,7 +411,7 @@ def extract(doc: Doc, ocr: bool = False) -> List[Ext]:
         t = seg.text
         # --- dates
         hits = find_dates(t, ref_years(doc, si) if MD_WD_KO.search(t) else None)
-        if hits and DEADLINE_CUE.search(t) and not (NOT_DEADLINE_CUE.search(t) and not re.search(r"deadline|마감|접수|submit|due", t, re.I)) \
+        if hits and DEADLINE_CUE.search(t) and not agreement_period_line(t) and not (NOT_DEADLINE_CUE.search(t) and not re.search(r"deadline|마감|접수|submit|due", t, re.I)) \
                 and not page_nonwriting \
                 and not board_posting_period(doc.segments, si) \
                 and not non_writing(t + " " + seg.heading, writing_context) \
