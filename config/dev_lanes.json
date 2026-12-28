@@ -1,44 +1,45 @@
 {
-  "_note": "준태님 2026-11-03 12:55 KST. Pitchboard dev-daemon stage lanes: first entry is primary, rest are backups in order. 2026-11-11: Qwen4-Max (qwen4-max-preview) is the first backup on every stage. 2026-11-18: all Codex lanes use gpt-6.2-sol at xhigh reasoning; astra retired. 2026-11-20 16:22: design and audit (final review) primary use gpt-6.2-astra at xhigh; other Codex lanes stay gpt-6.2-sol xhigh. 2026-12-14 01:50 KST owner order: Pitchboard no longer uses Codex; every stage now starts with Qwen4-Max and the Codex lanes are removed (the Codex runner was removed from scripts/devpipe/run_stage.sh).",
+  "_note": "준태님 2026-11-03 12:55 KST. Pitchboard dev-daemon stage lanes: first entry is primary, rest are backups in order. 2026-11-11: Qwen4-Max (qwen4-max-preview) is the first backup on every stage. 2026-11-18: all Codex lanes use gpt-6.2-sol at xhigh reasoning; astra retired. 2026-11-20 16:22: design and audit (final review) primary use gpt-6.2-astra at xhigh; other Codex lanes stay gpt-6.2-sol xhigh. 2026-12-14 01:50 KST owner order: Pitchboard no longer uses Codex; every stage now starts with Qwen4-Max and the Codex lanes are removed (the Codex runner was removed from scripts/devpipe/run_stage.sh). 2026-12-28 owner order: GLM review path wired via Z.ai key (glm:glm-5.3) across design_review, build_review, re_review, and audit.",
   "design": [
     "qwen:qwen4-max-preview",
     "deepseek:deepseek-flash",
-    "glm",
+    "glm:glm-5.3",
     "swe2:swe-2-high"
   ],
   "design_review": [
     "qwen:qwen4-max-preview",
+    "glm:glm-5.3",
     "deepseek:deepseek-flash",
-    "glm",
     "swe2:swe-2-high"
   ],
   "build": [
     "qwen:qwen4-max-preview",
     "deepseek:deepseek-flash",
-    "glm",
+    "glm:glm-5.3",
     "swe2:swe-2-high"
   ],
   "build_review": [
     "qwen:qwen4-max-preview",
-    "glm",
+    "glm:glm-5.3",
     "deepseek:deepseek-flash",
     "swe2:swe-2-high"
   ],
   "review_fix": [
     "qwen:qwen4-max-preview",
     "deepseek:deepseek-flash",
-    "glm",
+    "glm:glm-5.3",
     "swe2:swe-2-high"
   ],
   "re_review": [
     "qwen:qwen4-max-preview",
+    "glm:glm-5.3",
     "devin:adaptive",
     "deepseek:deepseek-flash",
     "swe2:swe-2-high"
   ],
   "audit": [
     "qwen:qwen4-max-preview",
-    "glm",
+    "glm:glm-5.3",
     "swe2:swe-2-high"
   ],
   "audit_every_prs": 10
