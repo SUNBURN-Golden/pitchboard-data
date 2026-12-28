@@ -32,23 +32,49 @@ run_one() {
                   API_TIMEOUT_MS=600000 \
                   claude -p --dangerously-skip-permissions --model "$model"
               ) ;;
-    glm)      printf "%s\n" "$prompt" | env -u CLAUDE_CONFIG_DIR claude -p --dangerously-skip-permissions --effort xhigh ;;
+    glm)      local zai_key="${ZAI_CODING_PLAN_API_KEY:-${ZAI_API_KEY:-}}"
+              [ -n "$zai_key" ] || { echo "ZAI_CODING_PLAN_API_KEY/ZAI_API_KEY not set"; return 77; }
+              local glm_model="$model"
+              if [ "$glm_model" = "glm" ] || [ -z "$glm_model" ]; then
+                glm_model="${ZAI_GLM_MODEL:-glm-5.3}"
+              fi
+              local glm_fast="${ZAI_GLM_FAST_MODEL:-glm-5.3-flash}"
+              mkdir -p "$HOME/.claude-glm"
+              printf "%s\n" "$prompt" | env -u CLAUDE_CONFIG_DIR CLAUDE_CONFIG_DIR="$HOME/.claude-glm" \
+                ANTHROPIC_BASE_URL="${ZAI_ANTHROPIC_BASE_URL:-https://api.z.ai/api/anthropic}" \
+                ANTHROPIC_AUTH_TOKEN="$zai_key" \
+                ANTHROPIC_MODEL="$glm_model" \
+                ANTHROPIC_DEFAULT_OPUS_MODEL="$glm_model" \
+                ANTHROPIC_DEFAULT_SONNET_MODEL="$glm_model" \
+                ANTHROPIC_DEFAULT_HAIKU_MODEL="$glm_fast" \
+                ANTHROPIC_SMALL_FAST_MODEL="$glm_fast" \
+                API_TIMEOUT_MS=600000 \
+                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+                claude -p --dangerously-skip-permissions --model "$glm_model" --effort xhigh ;;
     devin|swe2) local pf; pf="$(mktemp)"; printf "%s\n" "$prompt" > "$pf"
               devin -p --prompt-file "$pf" --model "$model" --permission-mode dangerous --respect-workspace-trust false; local rc=$?; rm -f "$pf"; return $rc ;;
     *) echo "unknown runner $1"; return 2 ;;
   esac
 }
 redact_log() {
-  [ -n "${DEEPSEEK_API_KEY:-}" ] && sed -i "s|$DEEPSEEK_API_KEY|***|g" "$log"
   python3 -c '
-import pathlib, sys
+import os, pathlib, sys
 log = pathlib.Path(sys.argv[1])
-key_path = pathlib.Path("/home/box/.qwen/token_plan_key")
-if not log.is_file() or not key_path.is_file():
+if not log.is_file():
     raise SystemExit(0)
-key = key_path.read_text().strip()
-if key:
-    log.write_text(log.read_text().replace(key, "***"))
+text = log.read_text(errors="replace")
+secrets = [
+    os.environ.get("DEEPSEEK_API_KEY", ""),
+    os.environ.get("ZAI_CODING_PLAN_API_KEY", ""),
+    os.environ.get("ZAI_API_KEY", ""),
+]
+key_path = pathlib.Path("/home/box/.qwen/token_plan_key")
+if key_path.is_file():
+    secrets.append(key_path.read_text().strip())
+for secret in secrets:
+    if secret:
+        text = text.replace(secret, "***")
+log.write_text(text)
 ' "$log"
 }
 for lane in "${lanes[@]}"; do
