@@ -172,6 +172,9 @@ OFF_TOPIC_SLUG = re.compile(r"(academic-calendar|open-enrollment|flexible-spendi
                             r"admissions?-(deadlines?|application)|transfer-admissions?|scholarship-?deadlines?|"
                             r"summer[- ]camp|travel-out-reentry|f1-j1|j-1-scholars|h-1b)")
 EDU_OFF_TOPIC_SECTION = re.compile(r"^(calendars?|events?|news|[\w-]*important-dates[\w-]*|[\w-]*meeting-dates|[\w-]*calendars?(-[\w-]*)?|registrar[\w-]*)$")
+# 12-30: university institutional statistics (hope.edu IPEDS graduation-rate reports) are not writing calls.
+EDU_STATS_SECTION = re.compile(r"^(institutional-research|office-of-institutional-research|institutional-effectiveness|"
+                               r"data-assessment-accreditation|common-data-set|ipeds|(?:19|20)\d{2}[-_](?:\d{2,4}[-_])?ipeds(?:[-_.].*)?)$")
 EDU_ADMIN_SUBDOMAIN = re.compile(r"(^|\.)(internationalservices|financialservices|bursar|registrar|admissions)\.")
 AUTH_SECTION = re.compile(r"^(sso|login|signin|sign-in|wp-login\.php|oauth2?)$")
 AUTH_QUERY = re.compile(r"(^|&)(redirect_to|destination|return_to|next|service)=", re.I)
@@ -245,7 +248,8 @@ def off_topic_page_url(url: str) -> Optional[str]:
         return None
     if any(OFF_TOPIC_SECTION.match(s) for s in segs) or OFF_TOPIC_SLUG.search(path):
         return "off_topic_path"
-    if _is_edu_host(host) and (EDU_ADMIN_SUBDOMAIN.search(host) or any(EDU_OFF_TOPIC_SECTION.match(s) for s in segs)):
+    if _is_edu_host(host) and (EDU_ADMIN_SUBDOMAIN.search(host) or any(EDU_OFF_TOPIC_SECTION.match(s) for s in segs)
+                               or any(EDU_STATS_SECTION.match(s) for s in segs)):
         return "off_topic_path"
     return None
 
