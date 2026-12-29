@@ -11,6 +11,15 @@ mapfile -t lanes < <(python3 -c 'import json,sys;print("\n".join(json.load(open(
 run_one() {
   local kind="${1%%:*}" model="${1#*:}"
   case "$kind" in
+    # Codex dev lane (temporary, owner order 2026-12-29 12:22 KST): gpt-6.3-astra at xhigh. Coding stages need
+    # tools, so this keeps the former dev runner's sandbox bypass; API secrets are stripped from its environment.
+    codex)    local codex_bin="${PB_CODEX_BIN:-/home/box/.local/bin/codex}"
+              [ -x "$codex_bin" ] || { echo "codex binary missing"; return 77; }
+              printf "%s\n" "$prompt" | env -u DEEPSEEK_API_KEY -u ZAI_API_KEY -u ZAI_CODING_PLAN_API_KEY \
+                -u GH_TOKEN -u GITHUB_TOKEN -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
+                PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" \
+                "$codex_bin" exec --dangerously-bypass-approvals-and-sandbox -m "$model" \
+                -c model_reasoning_effort='"xhigh"' - ;;
     deepseek) [ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "DEEPSEEK_API_KEY not set"; return 77; }
               mkdir -p "$HOME/.claude-deepseek"
               printf "%s\n" "$prompt" | env -u CLAUDE_CONFIG_DIR CLAUDE_CONFIG_DIR="$HOME/.claude-deepseek" \

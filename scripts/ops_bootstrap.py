@@ -49,7 +49,7 @@ def manifest(state_dir):
         "pitchboard-daily": f"20 4 * * * {prefix} {SCRIPTS}/daily.sh",
         "pitchboard-daemon": f"30 5 * * * {prefix} {SCRIPTS}/daemon_daily.sh",
         "pitchboard-llm-shadow": f"15 6 * * * flock -n {lock} bash {wrapper}",
-        "pb-qwen-bot": f"0 11,18 * * * {prefix} {SCRIPTS}/qwen_bot.sh --provider deepseek",
+        "pb-qwen-bot": f"0 11,18 * * * {prefix} {SCRIPTS}/qwen_bot.sh --provider codex",
         "pb-handoff-daemon": f"0 13 * * * {prefix} {SCRIPTS}/handoff_daemon.sh --no-deploy --alerts-dry-run",
     }
     return {key: f"{line} # {key}" for key, line in commands.items()}
@@ -59,7 +59,7 @@ def manifest(state_dir):
 # of a known absolute path, never comments, arbitrary paths or embedded strings.
 LEGACY = re.compile(
     r"(?:[\d*,/-]+\s+){5}(?:PATH=\S+\s+)?(?:bash\s+)?" + re.escape(SCRIPTS) +
-    r"/(daily|daemon_daily|qwen_bot|handoff_daemon)\.sh(?:\s+--provider (?:qwen|deepseek))?(?:\s+#.*)?$")
+    r"/(daily|daemon_daily|qwen_bot|handoff_daemon)\.sh(?:\s+--provider (?:qwen|deepseek|codex))?(?:\s+#.*)?$")
 TAGS = {"daily": "pitchboard-daily", "daemon_daily": "pitchboard-daemon",
         "qwen_bot": "pb-qwen-bot", "handoff_daemon": "pb-handoff-daemon"}
 

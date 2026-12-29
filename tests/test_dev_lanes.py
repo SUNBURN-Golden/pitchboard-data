@@ -5,23 +5,24 @@ STAGES = ("design", "design_review", "build", "build_review", "review_fix", "re_
 REVIEW_STAGES = ("design_review", "build_review", "re_review", "audit")
 QWEN = "qwen:qwen4-max-preview"
 GLM = "glm:glm-5.3"
+CODEX = "codex:gpt-6.3-astra"
 
 class DevLanes(unittest.TestCase):
     def test_order(self):
+        # 2026-12-29 12:22 KST (temporary): deepseek/glm lanes -> one codex:gpt-6.3-astra lane in their position.
         c = json.load(open(CFG))
-        self.assertEqual(c["design"], [QWEN, "deepseek:deepseek-flash", GLM, "swe2:swe-2-high"])
-        self.assertEqual(c["design_review"], [QWEN, GLM, "deepseek:deepseek-flash", "swe2:swe-2-high"])
-        self.assertEqual(c["build"], [QWEN, "deepseek:deepseek-flash", GLM, "swe2:swe-2-high"])
-        self.assertEqual(c["build_review"], [QWEN, GLM, "deepseek:deepseek-flash", "swe2:swe-2-high"])
-        self.assertEqual(c["re_review"], [QWEN, GLM, "devin:adaptive", "deepseek:deepseek-flash", "swe2:swe-2-high"])
-        self.assertEqual(c["audit"], [QWEN, GLM, "swe2:swe-2-high"])
+        self.assertEqual(c["design"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["design_review"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["build"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["build_review"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["review_fix"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["re_review"], [QWEN, CODEX, "devin:adaptive", "swe2:swe-2-high"])
+        self.assertEqual(c["audit"], [QWEN, CODEX, "swe2:swe-2-high"])
         self.assertEqual(c["audit_every_prs"], 10)
         for k in STAGES:
             self.assertEqual(c[k][0], QWEN)
-            self.assertFalse([lane for lane in c[k] if lane.startswith("codex")])
+            self.assertFalse([lane for lane in c[k] if lane.split(":")[0] in ("deepseek", "glm")])
             self.assertEqual(c[k][-1], "swe2:swe-2-high")
-        for k in REVIEW_STAGES:
-            self.assertEqual(c[k][1], GLM)
 
     def test_runners_cover_lane_kinds(self):
         text = open(RUNNER).read()
@@ -35,7 +36,10 @@ class DevLanes(unittest.TestCase):
                 text,
                 r"(?m)^\s+(?:[a-z0-9]+\|)*" + re.escape(kind) + r"(?:\|[a-z0-9]+)*\)",
             )
-        self.assertNotIn("codex", text.lower())  # owner order 2026-12-14: no Codex runner
+        # Switch-back paths stay available.
+        self.assertIn("deepseek)", text)
+        self.assertIn("glm)", text)
+        self.assertIn("gpt-6.3-astra" if "gpt-6.3-astra" in text else 'model_reasoning_effort='"xhigh"'', text)
         self.assertIn("qwen env missing", text)
         self.assertIn("/workspace/qwen_env.sh", text)
         self.assertIn("token_plan_key", text)
@@ -59,6 +63,31 @@ class DevLanes(unittest.TestCase):
             log_text = open(log_path).read()
             self.assertIn("ZAI_CODING_PLAN_API_KEY/ZAI_API_KEY not set", log_text)
             self.assertIn("rc=77", log_text)
+
+    def test_codex_runner_uses_astra_xhigh_without_api_secrets(self):
+        with tempfile.TemporaryDirectory() as td:
+            lanes_path = os.path.join(td, "lanes.json")
+            log_path = os.path.join(td, "stage.log")
+            fake = os.path.join(td, "codex")
+            with open(lanes_path, "w") as f:
+                json.dump({"smoke": [CODEX]}, f)
+            with open(fake, "w") as f:
+                f.write("#!/usr/bin/env bash\n"
+                        "echo \"args: $*\"\n"
+                        "for v in DEEPSEEK_API_KEY ZAI_API_KEY ZAI_CODING_PLAN_API_KEY GH_TOKEN; do "
+                        "[ -n \"${!v:-}\" ] && echo \"LEAK $v\"; done\n"
+                        "cat >/dev/null\necho done\n")
+            os.chmod(fake, 0o755)
+            env = dict(os.environ, PB_DEV_LANES=lanes_path, PB_CODEX_BIN=fake,
+                       DEEPSEEK_API_KEY="ds-secret", ZAI_API_KEY="zai-secret", GH_TOKEN="gh-secret")
+            res = subprocess.run(["bash", RUNNER, "smoke", log_path, "ping"], env=env, capture_output=True, text=True)
+            log_text = open(log_path).read()
+            self.assertEqual(0, res.returncode, log_text)
+            self.assertIn("-m gpt-6.3-astra", log_text)
+            self.assertIn("xhigh", log_text)
+            self.assertNotIn("LEAK", log_text)
+            self.assertIn("OK via " + CODEX, log_text)
+
 
 if __name__ == "__main__":
     unittest.main()

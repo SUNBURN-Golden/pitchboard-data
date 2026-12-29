@@ -45,7 +45,7 @@ class BootstrapTest(unittest.TestCase):
         installed = self.cron.read_bytes()
         self.assertTrue(installed.startswith(original))
         self.assertEqual(5, len(installed[len(original):].splitlines()))
-        self.assertIn(b"--provider deepseek", installed)
+        self.assertIn(b"--provider codex", installed)
         self.assertIn(b"--no-deploy --alerts-dry-run", installed)
         self.assertNotIn(b"--send-alerts", installed)
         for name in (".", "tmp", "pycache", "run_daily.sh"):
@@ -74,7 +74,7 @@ class BootstrapTest(unittest.TestCase):
         lines = [
             "20 4 * * * bash /workspace/pitchboard-data-main/scripts/daily.sh",
             "20 4 * * * /srv/unrelated/daily.sh",
-            expected["pb-qwen-bot"].replace("deepseek", "qwen"),
+            expected["pb-qwen-bot"].replace("codex", "qwen"),
             expected["pb-qwen-bot"],
             expected["pb-handoff-daemon"].replace("--no-deploy", "--deploy"),
             "15 6 * * * /srv/unrelated # pitchboard-llm-shadow-extra",

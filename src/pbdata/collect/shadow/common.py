@@ -20,6 +20,11 @@ PROTECTED = tuple(Path(p) for p in (
     "/workspace/pb-eval"))
 TOKEN_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
 LEGACY_BUDGET_KEYS = {"daily_call_cap", "daily_cost_cap_usd", "monetary_cap"}
+# Temporary Codex routing (owner order 2026-12-29 12:22 KST). "extract_provider": "codex" sends every shadow
+# extraction to Codex gpt-6.3-astra xhigh; absent or "deepseek" keeps the DeepSeek -> Qwen path.
+# "codex_daily_call_limit" bounds Codex calls per UTC budget day while the shared Codex login is in use.
+CODEX_CONFIG_KEYS = {"extract_provider", "codex_daily_call_limit"}
+DEFAULT_CODEX_DAILY_CALL_LIMIT = 50
 RATE_KEYS = ("input_usd_per_million_ceiling", "output_usd_per_million_ceiling")
 
 
@@ -149,7 +154,7 @@ def load_config(path=CONFIG, now=None):
         keys = {"enabled", "mode", "model", "egress",
                 "max_page_utf8_bytes", "max_output_tokens", "timeout_seconds",
                 "window_start_utc", "window_end_utc"}
-        if (not keys <= set(c) <= keys | LEGACY_BUDGET_KEYS | {"pricing", "qwen_pricing"}
+        if (not keys <= set(c) <= keys | LEGACY_BUDGET_KEYS | {"pricing", "qwen_pricing"} | CODEX_CONFIG_KEYS
                 or c["mode"] != "shadow" or c["model"] != "deepseek-flash"):
             raise Stop("invalid_config")
         if c["egress"] not in ("direct", "sandbox"):
@@ -167,6 +172,11 @@ def load_config(path=CONFIG, now=None):
         for field in ("pricing", "qwen_pricing"):
             if field in c:
                 c[field] = pricing_snapshot(c[field])
+        if "extract_provider" in c and c["extract_provider"] not in ("deepseek", "codex"):
+            raise Stop("invalid_config")
+        if "codex_daily_call_limit" in c and (type(c["codex_daily_call_limit"]) is not int
+                                            or not 1 <= c["codex_daily_call_limit"] <= 200):
+            raise Stop("invalid_config")
         return {k: v for k, v in c.items() if k not in LEGACY_BUDGET_KEYS}
     except Stop:
         raise
