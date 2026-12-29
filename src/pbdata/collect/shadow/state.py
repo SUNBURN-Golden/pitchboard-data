@@ -16,7 +16,7 @@ from .common import (Stop, append_sync, dumps, loads, no_symlinks, pricing_at,
 
 def reservation(config, now, provider):
     """Optional legacy ceiling estimate for logging a dispatch before usage arrives."""
-    p = config.get({"qwen": "qwen_pricing"}.get(provider, "pricing"))
+    p = config.get({"qwen": "qwen_pricing", "codex": "codex_pricing"}.get(provider, "pricing"))
     rates = pricing_at(p, now)
     if rates is None or "input_token_reservation_ceiling" not in p:
         return None
@@ -274,6 +274,24 @@ class State:
         conn.execute("UPDATE meta SET value=? WHERE key='watermark'", (time,))
         conn.commit()
         return attempt_id, day
+
+    def provider_calls_on(self, conn, day, provider):
+        """Provider calls dispatched on one UTC budget day (finished attempts of that provider, plus
+        attempts whose result was never written but that dispatched calls)."""
+        total = 0
+        for row in conn.execute("SELECT provider_calls, result FROM attempts WHERE day=?", (day,)):
+            calls = row["provider_calls"] or 0
+            if row["result"] is None:
+                total += calls
+                continue
+            try:
+                result = loads(row["result"])
+            except Exception:
+                total += calls
+                continue
+            if isinstance(result, dict) and result.get("provider") == provider:
+                total += calls
+        return total
 
     def record_call(self, conn, config, now, attempt_id, provider):
         """Durably count each dispatch even if its result is lost."""

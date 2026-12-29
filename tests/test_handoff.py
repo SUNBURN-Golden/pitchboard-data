@@ -68,6 +68,7 @@ class HandoffTest(unittest.TestCase):
             {"source_id": self.source_id, "outlet_id": self.outlet_id, "url": URL},
             FakeFetcher(), "2026-11-20", self.caps, SECRET,
             lambda *args: provider_response(dict.fromkeys(schema.FIELDS)), {"llm_calls": 0}, lambda: NOW,
+            provider="deepseek",
         )
         self.assertTrue(fetched)
         self.assertEqual("ok", item["outcome"])
@@ -264,7 +265,7 @@ class HandoffTest(unittest.TestCase):
         invalid = dict(dict.fromkeys(schema.FIELDS), unexpected="prior response")
         transport = Mock(side_effect=[provider_response(invalid), provider_response({"pay": None})])
         result = bot.run(self.root, config=caps, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW)
+                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, provider="deepseek")
         self.assertEqual((2, 1), (result["llm_calls"], result["pages_ok"]))
         self.assertEqual(1, len(fetcher.urls))
         self.assertEqual(3, len(transport.call_args.args[0]["messages"]))
@@ -299,7 +300,7 @@ class HandoffTest(unittest.TestCase):
         fetcher = FakeFetcher()
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW)
+                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, provider="deepseek")
         self.assertEqual((result["outcome"], result["pages_ok"], result["llm_calls"]), ("ok", 45, 45))
         self.assertEqual((len(fetcher.urls), transport.call_count), (45, 45))
         path, data = next(batch.ready_batches(self.inbox))
@@ -309,19 +310,17 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(json.loads((self.folder / "usage.jsonl").read_bytes()), result)
 
     def test_bot_defaults_to_deepseek_and_records_provider_per_item(self):
-        # Owner order 2026-12-16 11:50 KST: collection pipelines use DeepSeek.
-        self.assertEqual("deepseek", bot.PROVIDER)
-        self.assertEqual(["deepseek", "qwen"], sorted(bot.PROVIDERS))
+        # DeepSeek stays an explicit option with its own transport and key loader (switch-back path).
+        self.assertEqual(["codex", "deepseek", "qwen"], sorted(bot.PROVIDERS))
         self.assertIs(bot.PROVIDERS["deepseek"][0], runner.provider)
         self.assertIs(common.load_key, bot.PROVIDERS["deepseek"][2].__globals__["common"].load_key)
-        self.assertIsNone(bot.DEFAULT_DAILY_LLM_CALLS)
         with closing(db.connect(self.live)) as svc:
             for i in range(7):
                 add_source(svc, f"https://fixture.example/calls/qwen-{i}", outlet=self.outlet_id)
         fetcher = FakeFetcher()
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, workers=3)
+                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, workers=3, provider="deepseek")
         self.assertEqual(("ok", 8, 8), (result["outcome"], result["pages_ok"], result["llm_calls"]))
         self.assertEqual(("deepseek", "deepseek-flash", None),
                          (result["provider"], result["model"], result["reasoning_effort"]))
@@ -340,13 +339,13 @@ class HandoffTest(unittest.TestCase):
                 add_source(svc, f"https://fixture.example/calls/budget-{i}", outlet=self.outlet_id)
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
-                         transport=transport, clock=lambda: NOW, max_pages=2, workers=1)
+                         transport=transport, clock=lambda: NOW, max_pages=2, workers=1, provider="deepseek")
         self.assertEqual((2, 2, 6), (result["pages_ok"], transport.call_count, result["targets_total"]))
         ticks = iter([0, 0, 0, 10_000, 10_000, 10_000])
         transport.reset_mock()
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
                          transport=transport, clock=lambda: NOW + dt.timedelta(days=1), time_budget=60,
-                         monotonic=lambda: next(ticks), workers=1)
+                         monotonic=lambda: next(ticks), workers=1, provider="deepseek")
         self.assertEqual(("time_budget", 2), (result["stopped"], result["pages_ok"]))
 
     def test_bot_provider_quota_stops_the_batch(self):
@@ -356,7 +355,7 @@ class HandoffTest(unittest.TestCase):
         fetcher = FakeFetcher()
         transport = Mock(side_effect=common.Stop("provider_quota"))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, clock=lambda: NOW, workers=1)
+                         transport=transport, clock=lambda: NOW, workers=1, provider="deepseek")
         self.assertEqual(("ok", "provider_quota", 1, 1), (result["outcome"], result["stopped"],
                                                           result["llm_calls"], transport.call_count))
         self.assertLessEqual(len(fetcher.urls), 2)
@@ -370,19 +369,37 @@ class HandoffTest(unittest.TestCase):
                 add_source(svc, f"https://fixture.example/calls/daily-{i}", outlet=self.outlet_id)
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
         first = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
-                        transport=transport, clock=lambda: NOW, workers=1, daily_llm_calls=4)
+                        transport=transport, clock=lambda: NOW, workers=1, daily_llm_calls=4, provider="deepseek")
         self.assertEqual((4, 4), (first["llm_calls"], first["pages_ok"]))
         later = NOW + dt.timedelta(hours=7)
         fetcher = FakeFetcher()
         second = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, clock=lambda: later, workers=1, daily_llm_calls=4)
+                         transport=transport, clock=lambda: later, workers=1, daily_llm_calls=4, provider="deepseek")
         self.assertEqual(("daily_cap", 0, []), (second["outcome"], second["llm_calls"], fetcher.urls))
         self.assertEqual(4, transport.call_count)
         next_day = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
                            transport=transport, clock=lambda: NOW + dt.timedelta(days=1), workers=1,
-                           daily_llm_calls=4)
+                           daily_llm_calls=4, provider="deepseek")
         self.assertEqual(4, next_day["llm_calls"])
         self.assertEqual(4, bot.calls_today(self.folder, NOW))
+
+    def test_bot_codex_default_records_provider_and_needs_no_key(self):
+        def codex_response(fields):
+            raw = provider_response(fields, model="gpt-6.3-astra")
+            raw["usage"]["completion_tokens"] = 45
+            raw["usage"]["total_tokens"] = 65
+            raw["usage"]["completion_tokens_details"] = {"reasoning_tokens": 40}
+            return raw
+        transport = Mock(return_value=codex_response(dict.fromkeys(schema.FIELDS)))
+        result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
+                         transport=transport, clock=lambda: NOW, workers=1)
+        # (setUp replaces every key loader and effort with fixtures.)
+        self.assertEqual(("ok", "codex", "gpt-6.3-astra"), (result["outcome"], result["provider"], result["model"]))
+        self.assertGreaterEqual(result["pages_ok"], 1)
+        _, data = next(batch.ready_batches(self.inbox))
+        for item in map(json.loads, data.splitlines()):
+            self.assertEqual(("codex", "gpt-6.3-astra", "ok"), (item["provider"], item["model"], item["outcome"]))
+        self.assertEqual("deepseek-flash", transport.call_args.args[0]["model"])
 
     def test_bot_explicit_qwen_provider_still_works(self):
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS), model=schema.QWEN_MODEL))
@@ -394,7 +411,7 @@ class HandoffTest(unittest.TestCase):
     def test_bot_deepseek_request_body_and_insufficient_balance_stop(self):
         transport = Mock(return_value=provider_response(dict.fromkeys(schema.FIELDS)))
         bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
-                transport=transport, clock=lambda: NOW, workers=1)
+                transport=transport, clock=lambda: NOW, workers=1, provider="deepseek")
         body = transport.call_args.args[0]
         self.assertEqual("deepseek-flash", body["model"])
         self.assertNotIn("enable_thinking", body)
@@ -403,7 +420,7 @@ class HandoffTest(unittest.TestCase):
                 add_source(svc, f"https://fixture.example/calls/balance-{i}", outlet=self.outlet_id)
         transport = Mock(side_effect=common.Stop("provider_insufficient_balance"))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
-                         transport=transport, clock=lambda: NOW + dt.timedelta(days=1), workers=1)
+                         transport=transport, clock=lambda: NOW + dt.timedelta(days=1), workers=1, provider="deepseek")
         self.assertEqual(("ok", "provider_insufficient_balance"), (result["outcome"], result["stopped"]))
         self.assertLessEqual(transport.call_count, 2)
 
@@ -411,13 +428,22 @@ class HandoffTest(unittest.TestCase):
         with patch.object(bot, "run", return_value={"outcome": "ok"}) as run:
             self.assertEqual(0, bot.main(["--root", str(self.root), "--provider", "deepseek"]))
         self.assertEqual("deepseek", run.call_args.kwargs["provider"])
-        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
-            bot.main(["--root", str(self.root), "--provider", "codex"])
+        with patch.object(bot, "run", return_value={"outcome": "ok"}) as run:
+            self.assertEqual(0, bot.main(["--root", str(self.root), "--provider", "codex"]))
+        self.assertEqual("codex", run.call_args.kwargs["provider"])
+        with patch.object(bot, "run", return_value={"outcome": "ok"}) as run:
+            self.assertEqual(0, bot.main(["--root", str(self.root)]))
+        self.assertEqual("codex", run.call_args.kwargs["provider"])
 
-    def test_bot_qwen_defaults_after_codex_budget_mode(self):
-        # Owner order 2026-12-14: Qwen only; the Codex-era budget mode (1 h / 2 workers / 60 calls) is over.
-        self.assertEqual((3 * 3600, 4, None), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
-                                               bot.DEFAULT_DAILY_LLM_CALLS))
+    def test_bot_temporary_codex_defaults_and_budget(self):
+        # Owner order 2026-12-29 12:22 KST: for now Codex gpt-6.3-astra xhigh, with the Codex budget
+        # (1 h / 2 workers / 60 calls a day) because the Codex login is shared.
+        self.assertEqual("codex", bot.PROVIDER)
+        from pbdata.collect.shadow import codex
+        self.assertIs(codex.codex_provider, bot.PROVIDERS["codex"][0])
+        self.assertEqual("gpt-6.3-astra", bot.PROVIDERS["codex"][1])
+        self.assertEqual((3600, 2, 60), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
+                                         bot.DEFAULT_DAILY_LLM_CALLS))
 
     def test_default_daemon_consumes_more_than_ten_batches(self):
         for i in range(12):
@@ -434,7 +460,7 @@ class HandoffTest(unittest.TestCase):
                 item, _ = bot.collect_page(
                     {"source_id": self.source_id, "outlet_id": self.outlet_id, "url": URL},
                     FakeFetcher(), NOW.date().isoformat(), dict(self.caps, max_llm_calls_per_run=cap), SECRET,
-                    transport, {"llm_calls": 0}, lambda: NOW,
+                    transport, {"llm_calls": 0}, lambda: NOW, provider="deepseek",
                 )
                 self.assertEqual(cap, transport.call_count)
                 self.assertEqual(("llm_error", expected_code), (item["outcome"], item["error_code"]))
@@ -452,7 +478,7 @@ class HandoffTest(unittest.TestCase):
                 item, _ = bot.collect_page(
                     {"source_id": self.source_id, "outlet_id": self.outlet_id, "url": URL},
                     FakeFetcher(), NOW.date().isoformat(), self.caps, SECRET, transport,
-                    {"llm_calls": 0}, lambda: NOW,
+                    {"llm_calls": 0}, lambda: NOW, provider="deepseek",
                 )
                 self.assertEqual(2, transport.call_count)
                 self.assertTrue(item["repair_ok"])
@@ -469,7 +495,7 @@ class HandoffTest(unittest.TestCase):
         fetcher.fetch.side_effect = policy.FetchStop("denied_http", 403, URL)
         transport = Mock()
         result = bot.run(self.root, config=caps, probe=lambda: True, fetcher_factory=Mock(return_value=fetcher),
-                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW)
+                         transport=transport, key_loader=lambda: SECRET, clock=lambda: NOW, provider="deepseek")
         self.assertEqual(1, result["pages_failed"])
         fetcher.fetch.assert_called_once()
         transport.assert_not_called()
@@ -478,7 +504,7 @@ class HandoffTest(unittest.TestCase):
 
     def test_bot_proxy_failure_is_closed_and_records_skip(self):
         fetcher_factory = Mock()
-        result = bot.run(self.root, probe=lambda: False, fetcher_factory=fetcher_factory, clock=lambda: NOW)
+        result = bot.run(self.root, probe=lambda: False, fetcher_factory=fetcher_factory, clock=lambda: NOW, provider="deepseek")
         self.assertEqual("proxy_unavailable", result["outcome"])
         self.assertFalse(self.inbox.exists())
         self.assertEqual(result, json.loads((self.folder / "usage.jsonl").read_bytes()))

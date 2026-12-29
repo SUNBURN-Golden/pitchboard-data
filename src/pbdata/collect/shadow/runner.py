@@ -11,12 +11,13 @@ import urllib.request
 
 from urllib.parse import urlsplit
 
-from .common import (CONFIG, Stop, call_usage, digest, dumps, load_config, load_key,
+from .common import (CONFIG, DEFAULT_CODEX_DAILY_CALL_LIMIT, Stop, call_usage, digest, dumps, load_config, load_key,
                      load_qwen_key, loads, pricing_at, total_cost, utcnow)
 from .policy import PolicyFetcher, canonical_url
 from .schema import VERSION, PROMPT_HASH, SCHEMA_HASH, SchemaRepairCandidate, repair_body, request_body, response
 from .state import State
 from .balance import BalanceGate
+from .codex import CODEX_EFFORT, CODEX_MODEL, codex_provider
 from . import source_cache
 from ..net import NoRedirect
 from ..parse import PARSER_VERSION
@@ -129,6 +130,10 @@ def source_changed(target, content_hash, text_sha256):
     text_hashes = {t.get("text_hash") for t in target.get("targets") or () if isinstance(t, dict)}
     return text_sha256 not in text_hashes
 
+class _CodexDone(Exception):
+    """Internal marker: the Codex route already produced the record outcome."""
+
+
 class ShadowRunner:
     def __init__(self, config=CONFIG, clock=utcnow, balance_gate=None):
         self.config_path, self.clock = config, clock
@@ -145,7 +150,7 @@ class ShadowRunner:
 
     def run(self, *, shadow_root, url=None, page=None, as_of=None, fetcher=None,
             transport=None, key_loader=None, fallback_transport=None, fallback_key_loader=None,
-            deepseek_available=None, extra_protected=(), target=None, digest_languages=(), batch_day=None):
+            codex_transport=None, deepseek_available=None, extra_protected=(), target=None, digest_languages=(), batch_day=None):
         """Disabled path has no side effects. A Page is accepted for cached eval only."""
         try:
             config = load_config(self.config_path, self.clock())
@@ -189,9 +194,18 @@ class ShadowRunner:
             body = request_body(doc, as_of, config)
             # Validate root before reading credentials; do not inherit PB_DATA_ROOT.
             state = State(shadow_root, extra_protected)
-            key = (key_loader or load_key)()
+            codex_mode = config.get("extract_provider") == "codex"
+            if codex_mode:
+                # Codex mode needs no DeepSeek key. If one is present it is still used only to keep
+                # credentials out of cached pages and records.
+                try:
+                    key = (key_loader or load_key)()
+                except Stop:
+                    key = ""
+            else:
+                key = (key_loader or load_key)()
             # The key is never sent as model data, nor allowed into persisted values.
-            if key in dumps(body) or key in dumps(target) or key in requested:
+            if key and (key in dumps(body) or key in dumps(target) or key in requested):
                 raise Stop("credential_in_page")
             config_hash = digest(dumps(config))
             dedup = digest(dumps([page.final_url, page.body_sha256, as_of, PROMPT_HASH, SCHEMA_HASH,
@@ -204,6 +218,11 @@ class ShadowRunner:
                 now = self.clock()
                 if batch_day is not None and now.date().isoformat() != batch_day:
                     raise Stop("dispatch_clock_changed")
+                if codex_mode:
+                    limit = config.get("codex_daily_call_limit", DEFAULT_CODEX_DAILY_CALL_LIMIT)
+                    if state.provider_calls_on(conn, now.date().isoformat(), "codex") >= limit:
+                        # Shared Codex login budget for the UTC day is spent: no reservation, no call.
+                        raise Stop("codex_daily_limit")
                 cache_id = source_cache.save(state, page, doc, now, key)
                 attempt, day = state.reserve(conn, dedup, now)
                 experiment_id = conn.execute("SELECT value FROM meta WHERE key='experiment_id'").fetchone()[0]
@@ -237,7 +256,7 @@ class ShadowRunner:
                     available = self.balance_gate.available
                 else:
                     available = None
-                secrets = [key]
+                secrets = [key] if key else []
                 repair = None
 
                 def invoke(send, request, credential, provider_name, dispatch, *, phase):
@@ -248,18 +267,45 @@ class ShadowRunner:
                         record.update(provider=provider_name, fallback_from=record["outcome"])
                         if provider_name == "qwen":
                             record.update(provider_model=request_body(doc, as_of, config, provider="qwen")["model"])
+                        elif provider_name == "codex":
+                            record.update(provider_model=CODEX_MODEL, reasoning_effort=CODEX_EFFORT,
+                                          requested_model=CODEX_MODEL)
                     elif phase == "repair":
                         record.update(repair_attempted=True, repair_outcome="provider_error")
                     telemetry = dict(call_usage(provider_name, None, None), phase=phase)
+                    if provider_name == "codex":
+                        telemetry.update(model=CODEX_MODEL, reasoning_effort=CODEX_EFFORT)
                     record["calls"].append(telemetry)
                     raw = send(request, credential, config["timeout_seconds"])
-                    rates = config.get({"qwen": "qwen_pricing"}.get(provider_name, "pricing"))
+                    rates = config.get({"qwen": "qwen_pricing", "codex": "codex_pricing"}.get(provider_name, "pricing"))
                     telemetry.update(call_usage(provider_name, raw, pricing_at(rates, dispatch)))
                     if any(secret in dumps(raw) for secret in secrets):
                         raise Stop("credential_in_response")
                     return raw
 
+                if codex_mode:
+                    # Direct Codex route (temporary, owner order 2026-12-29): no DeepSeek or Qwen call,
+                    # regardless of DeepSeek balance. Same prompt, messages and grounding checks.
+                    cx_transport = codex_transport or codex_provider
+                    record.update(provider="codex", provider_model=CODEX_MODEL, reasoning_effort=CODEX_EFFORT,
+                                  requested_model=CODEX_MODEL)
+                    try:
+                        dispatch = self._dispatch_time(config, day, now)
+                        raw = invoke(cx_transport, body, "", "codex", dispatch, phase="primary")
+                        fields, reasons, usage = response(raw, doc, as_of, config, provider="codex",
+                                                          schema_shape=record["schema_shape"],
+                                                          rejected=record["rejected_candidates"])
+                        record.update(fields=fields, validation_reasons=reasons, usage=usage,
+                                      returned_model=raw["model"], outcome="ok")
+                    except Stop as exc:
+                        record["outcome"] = _stop_code(exc)
+                        if isinstance(exc, SchemaRepairCandidate):
+                            repair = (exc.prior, cx_transport, "", body)
+                    except Exception:
+                        record["outcome"] = "provider_error"
                 try:
+                    if codex_mode:
+                        raise _CodexDone()
                     if available is not None and fb_transport is not None and not available(key):
                         # Balance check says DeepSeek is blocked: no DeepSeek call is made.
                         raise Stop("deepseek_unavailable")
@@ -275,12 +321,15 @@ class ShadowRunner:
                     record["outcome"] = "deepseek_unavailable" if str(exc) == "deepseek_unavailable" else _stop_code(exc)
                     if isinstance(exc, SchemaRepairCandidate):
                         repair = (exc.prior, primary, key, body)
+                except _CodexDone:
+                    pass
                 except Exception:
                     record["outcome"] = "provider_error"
                 if record["outcome"] == "provider_insufficient_balance" and available is self.balance_gate.available:
                     self.balance_gate.mark_unavailable()
                 if ((record["outcome"] in FALLBACK_CODES or record["outcome"] in UNAVAILABLE_CODES
-                     or record["outcome"] == "deepseek_unavailable") and fb_transport is not None):
+                     or record["outcome"] == "deepseek_unavailable") and fb_transport is not None
+                        and not codex_mode):
                     fb_key = ""
                     try:
                         fb_key = (fallback_key_loader or load_qwen_key)()
@@ -353,7 +402,7 @@ class ShadowRunner:
                 from .digest import drafts
                 record["digest_drafts"] = drafts(record, digest_languages)
                 record["latency_ms"] = round((time.monotonic() - start) * 1000)
-                if any(s in dumps(record) for s in secrets):
+                if any(s and s in dumps(record) for s in secrets):
                     raise Stop("credential_in_record")
                 state.finish(conn, record)
                 return record

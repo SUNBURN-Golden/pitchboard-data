@@ -13,6 +13,14 @@ SERVICE_DB=${PB_SERVICE_DB:-/workspace/pitchboard/data-root/service_db/pitchboar
 # while a 40 cap left most unread; there is no call or cost cap since
 # 2026-11-20, so read the full daily plan up to 200 groups.
 LIMIT=${PB_SHADOW_LIMIT:-200}
+# Temporary Codex route (owner order 2026-12-29 12:22 KST): while the config routes extraction to
+# Codex, bound the daily plan to codex_daily_call_limit (default 50) unless PB_SHADOW_LIMIT is set.
+if [ -z "${PB_SHADOW_LIMIT:-}" ]; then
+  codex_limit=$(python3 -c 'import json,sys
+c=json.load(open(sys.argv[1]))
+print(int(c.get("codex_daily_call_limit", 50)) if c.get("extract_provider") == "codex" else "")' "$CFG" 2>/dev/null || true)
+  [ -n "$codex_limit" ] && LIMIT=$codex_limit
+fi
 LOG=${PB_SHADOW_LOG:-$OPS/cron.log}
 
 install -d -m 0700 "$OPS" "$OPS/tmp" "$OPS/pycache"

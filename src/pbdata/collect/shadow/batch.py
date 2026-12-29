@@ -59,8 +59,15 @@ def proxy_outage(fetcher, wait=None):
 
 def execute(runner, root, plan, *, digest_languages=(), proxy_wait=None, **run_options):
     config = load_config(runner.config_path, runner.clock())
-    key = (run_options.get("key_loader") or load_key)()
-    if key in dumps(plan):
+    if config.get("extract_provider") == "codex":
+        # Codex mode (temporary): the DeepSeek key is not required.
+        try:
+            key = (run_options.get("key_loader") or load_key)()
+        except Stop:
+            key = ""
+    else:
+        key = (run_options.get("key_loader") or load_key)()
+    if key and key in dumps(plan):
         raise Stop("credential_in_record")
     run_options["key_loader"] = lambda: key
     start_day = runner.clock().date()

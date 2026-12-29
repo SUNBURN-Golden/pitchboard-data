@@ -170,7 +170,7 @@ def save(state, page, doc, now, key):
                        "meta": {k: v for k, v in doc.meta.items() if k == "og:title"},
                        "segments": [dataclasses.asdict(s) for s in doc.segments]}}
     data = dumps(payload)
-    if key in data:
+    if key and key in data:
         raise Stop("credential_in_page")
     if len(doc.text().encode("utf-8")) > 24000 or len(doc.segments) > 2048 or len(data.encode("utf-8")) > MAX_ENVELOPE - 128:
         raise Stop("page_too_large")

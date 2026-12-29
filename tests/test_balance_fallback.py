@@ -85,11 +85,12 @@ class QwenWhenDeepSeekBlockedTests(Harness):
                                   fallback_transport=lambda *a: raw)
         self.assertEqual(result["outcome"], "model_mismatch")
 
-    def test_no_codex_module_or_provider_left(self):
-        with self.assertRaises(ImportError):
-            from pbdata.collect.shadow import codex  # noqa: F401
-        self.assertNotIn("codex_transport", runner.ShadowRunner.run.__code__.co_varnames)
-        self.assertFalse(hasattr(runner, "codex_provider"))
+    def test_codex_transport_restored_but_deepseek_path_kept(self):
+        # Owner order 2026-12-29 12:22 KST: temporarily route to Codex; the DeepSeek/Qwen path stays for switch-back.
+        from pbdata.collect.shadow import codex
+        self.assertEqual(("gpt-6.3-astra", "xhigh"), (codex.CODEX_MODEL, codex.CODEX_EFFORT))
+        self.assertIn("codex_transport", runner.ShadowRunner.run.__code__.co_varnames)
+        self.assertTrue(hasattr(runner, "qwen_provider"))
 
     def test_provider_quota_stops_the_batch_other_provider_errors_continue(self):
         from pbdata.collect.shadow import batch
