@@ -383,7 +383,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(4, next_day["llm_calls"])
         self.assertEqual(4, bot.calls_today(self.folder, NOW))
 
-    def test_bot_codex_default_records_provider_and_needs_no_key(self):
+    def test_bot_explicit_codex_records_provider_and_needs_no_key(self):
         def codex_response(fields):
             raw = provider_response(fields, model="gpt-6.3-astra")
             raw["usage"]["completion_tokens"] = 45
@@ -392,7 +392,7 @@ class HandoffTest(unittest.TestCase):
             return raw
         transport = Mock(return_value=codex_response(dict.fromkeys(schema.FIELDS)))
         result = bot.run(self.root, probe=lambda: True, fetcher_factory=Mock(return_value=FakeFetcher()),
-                         transport=transport, clock=lambda: NOW, workers=1)
+                         transport=transport, clock=lambda: NOW, workers=1, provider="codex")
         # (setUp replaces every key loader and effort with fixtures.)
         self.assertEqual(("ok", "codex", "gpt-6.3-astra"), (result["outcome"], result["provider"], result["model"]))
         self.assertGreaterEqual(result["pages_ok"], 1)
@@ -433,17 +433,14 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual("codex", run.call_args.kwargs["provider"])
         with patch.object(bot, "run", return_value={"outcome": "ok"}) as run:
             self.assertEqual(0, bot.main(["--root", str(self.root)]))
-        self.assertEqual("codex", run.call_args.kwargs["provider"])
+        self.assertEqual("deepseek", run.call_args.kwargs["provider"])
 
-    def test_bot_temporary_codex_defaults_and_budget(self):
-        # Owner order 2026-12-29 12:22 KST: for now Codex gpt-6.3-astra xhigh, with the Codex budget
-        # (1 h / 2 workers / 60 calls a day) because the Codex login is shared.
-        self.assertEqual("codex", bot.PROVIDER)
-        from pbdata.collect.shadow import codex
-        self.assertIs(codex.codex_provider, bot.PROVIDERS["codex"][0])
-        self.assertEqual("gpt-6.3-astra", bot.PROVIDERS["codex"][1])
-        self.assertEqual((3600, 2, 60), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
-                                         bot.DEFAULT_DAILY_LLM_CALLS))
+    def test_bot_deepseek_defaults_and_budget(self):
+        # Owner order 2026-12-30 22:50 KST: astra replaced by DeepSeek; DeepSeek settings 3 h / 4 workers / no cap.
+        self.assertEqual("deepseek", bot.PROVIDER)
+        self.assertIn("codex", bot.PROVIDERS)
+        self.assertEqual((3 * 3600, 4, None), (bot.DEFAULT_TIME_BUDGET_SECONDS, bot.DEFAULT_WORKERS,
+                                               bot.DEFAULT_DAILY_LLM_CALLS))
 
     def test_default_daemon_consumes_more_than_ten_batches(self):
         for i in range(12):
