@@ -51,7 +51,7 @@ class CodexDirectRouteTests(Harness):
         self.assertEqual(result["provider"], "codex")
         self.assertEqual(result["provider_model"], "gpt-6.3-astra")
         self.assertEqual(result["returned_model"], "gpt-6.3-astra")
-        self.assertEqual(result["reasoning_effort"], "xhigh")
+        self.assertEqual(result["reasoning_effort"], "medium")
         self.assertIsNone(result["fallback_from"])
         self.assertEqual([c["provider"] for c in result["calls"]], ["codex"])
         self.assertEqual(result["usage"]["reasoning_tokens"], 500)
@@ -142,7 +142,7 @@ class CodexProviderTests(unittest.TestCase):
                   {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 7, "reasoning_output_tokens": 3}}]
         raw = codex.codex_provider(self.body(), KEY, 30, run=self.fake_run(events), bin_path="/bin/true")
         self.assertIn("gpt-6.3-astra", self.cmd)
-        self.assertIn('model_reasoning_effort="xhigh"', self.cmd)
+        self.assertIn('model_reasoning_effort="medium"', self.cmd)
         self.assertIn("read-only", self.cmd)
         for f in ("shell_tool", "unified_exec", "browser_use"):
             self.assertIn(f, self.cmd)

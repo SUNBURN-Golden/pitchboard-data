@@ -88,7 +88,7 @@ class QwenWhenDeepSeekBlockedTests(Harness):
     def test_codex_transport_restored_but_deepseek_path_kept(self):
         # Owner order 2026-12-29 12:22 KST: temporarily route to Codex; the DeepSeek/Qwen path stays for switch-back.
         from pbdata.collect.shadow import codex
-        self.assertEqual(("gpt-6.3-astra", "xhigh"), (codex.CODEX_MODEL, codex.CODEX_EFFORT))
+        self.assertEqual(("gpt-6.3-astra", "medium"), (codex.CODEX_MODEL, codex.CODEX_EFFORT))
         self.assertIn("codex_transport", runner.ShadowRunner.run.__code__.co_varnames)
         self.assertTrue(hasattr(runner, "qwen_provider"))
 
