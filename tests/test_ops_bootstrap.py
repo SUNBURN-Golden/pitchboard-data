@@ -45,7 +45,7 @@ class BootstrapTest(unittest.TestCase):
         installed = self.cron.read_bytes()
         self.assertTrue(installed.startswith(original))
         self.assertEqual(5, len(installed[len(original):].splitlines()))
-        self.assertIn(b"--provider codex", installed)
+        self.assertIn(b"--provider deepseek", installed)
         self.assertIn(b"--no-deploy --alerts-dry-run", installed)
         self.assertNotIn(b"--send-alerts", installed)
         for name in (".", "tmp", "pycache", "run_daily.sh"):

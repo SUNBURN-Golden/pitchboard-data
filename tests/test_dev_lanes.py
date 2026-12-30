@@ -6,22 +6,23 @@ REVIEW_STAGES = ("design_review", "build_review", "re_review", "audit")
 QWEN = "qwen:qwen4-max-preview"
 GLM = "glm:glm-5.3"
 CODEX = "codex:gpt-6.3-astra"
+DS = "deepseek:deepseek-flash"
 
 class DevLanes(unittest.TestCase):
     def test_order(self):
-        # 2026-12-29 12:22 KST (temporary): deepseek/glm lanes -> one codex:gpt-6.3-astra lane in their position.
+        # 2026-12-30 22:50 KST: the astra lane is replaced by deepseek:deepseek-flash in the same position (codex runner kept).
         c = json.load(open(CFG))
-        self.assertEqual(c["design"], [QWEN, CODEX, "swe2:swe-2-high"])
-        self.assertEqual(c["design_review"], [QWEN, CODEX, "swe2:swe-2-high"])
-        self.assertEqual(c["build"], [QWEN, CODEX, "swe2:swe-2-high"])
-        self.assertEqual(c["build_review"], [QWEN, CODEX, "swe2:swe-2-high"])
-        self.assertEqual(c["review_fix"], [QWEN, CODEX, "swe2:swe-2-high"])
-        self.assertEqual(c["re_review"], [QWEN, CODEX, "devin:adaptive", "swe2:swe-2-high"])
-        self.assertEqual(c["audit"], [QWEN, CODEX, "swe2:swe-2-high"])
+        self.assertEqual(c["design"], [QWEN, DS, "swe2:swe-2-high"])
+        self.assertEqual(c["design_review"], [QWEN, DS, "swe2:swe-2-high"])
+        self.assertEqual(c["build"], [QWEN, DS, "swe2:swe-2-high"])
+        self.assertEqual(c["build_review"], [QWEN, DS, "swe2:swe-2-high"])
+        self.assertEqual(c["review_fix"], [QWEN, DS, "swe2:swe-2-high"])
+        self.assertEqual(c["re_review"], [QWEN, DS, "devin:adaptive", "swe2:swe-2-high"])
+        self.assertEqual(c["audit"], [QWEN, DS, "swe2:swe-2-high"])
         self.assertEqual(c["audit_every_prs"], 10)
         for k in STAGES:
             self.assertEqual(c[k][0], QWEN)
-            self.assertFalse([lane for lane in c[k] if lane.split(":")[0] in ("deepseek", "glm")])
+            self.assertFalse([lane for lane in c[k] if lane.split(":")[0] in ("codex", "glm")])
             self.assertEqual(c[k][-1], "swe2:swe-2-high")
 
     def test_runners_cover_lane_kinds(self):

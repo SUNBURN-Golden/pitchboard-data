@@ -49,7 +49,7 @@ def manifest(state_dir):
         "pitchboard-daily": f"20 4 * * * {prefix} {SCRIPTS}/daily.sh",
         "pitchboard-daemon": f"30 5 * * * {prefix} {SCRIPTS}/daemon_daily.sh",
         "pitchboard-llm-shadow": f"15 6 * * * flock -n {lock} bash {wrapper}",
-        "pb-qwen-bot": f"0 11,18 * * * {prefix} {SCRIPTS}/qwen_bot.sh --provider codex",
+        "pb-qwen-bot": f"0 11,18 * * * {prefix} {SCRIPTS}/qwen_bot.sh --provider deepseek",
         "pb-handoff-daemon": f"0 13 * * * {prefix} {SCRIPTS}/handoff_daemon.sh --no-deploy --alerts-dry-run",
     }
     return {key: f"{line} # {key}" for key, line in commands.items()}

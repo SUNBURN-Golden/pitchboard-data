@@ -1,6 +1,7 @@
 """Read-only source selection, proxy-only fetching, and LLM batch publication.
 
-The extraction provider is, for now, Codex gpt-6.3-astra at reasoning effort xhigh through the tool-less,
+The extraction provider is DeepSeek (deepseek-flash); owner order 2026-12-30 22:50 KST replaced astra with DeepSeek.
+Earlier, Codex gpt-6.3-astra ran through the tool-less,
 read-only, ephemeral ``codex exec`` transport in ``pbdata.collect.shadow.codex``. Owner order 2026-12-29 12:22 KST:
 parts handled by DeepSeek or GLM temporarily run on astra 6.3 xhigh. DeepSeek (deepseek-flash) and Qwen stay
 available as explicit ``--provider`` options, never as fallbacks. Because the Codex login is shared by every bot,
@@ -36,7 +37,7 @@ BLOCK_STATUSES = {401, 402, 403, 429, 451}
 BLOCK_CODES = {"access_wall", "blocked_host", "blocked_network", "host_halted"}
 FETCH_CODES = BLOCK_CODES | {"denied_robots", "invalid_robots", "denied_http", "unsupported_content", "empty_page",
                              "bad_url", "redirect_limit", "invalid_transport_body", "fetch_error"}
-PROVIDER = "codex"
+PROVIDER = "deepseek"
 # provider -> (transport, requested model, key loader or None, reasoning effort)
 PROVIDERS = {
     "codex": (codex.codex_provider, codex.CODEX_MODEL, None, codex.CODEX_EFFORT),
@@ -49,12 +50,13 @@ PROVIDERS = {
 STOP_CODES = frozenset({"provider_quota", "provider_insufficient_balance"})
 # A run is bounded in time (the bot holds the daily and collector locks while it runs) and extracts with a few
 # parallel calls. Unvisited targets are picked up next run, most urgent first.
-# Temporary Codex budget (owner order 2026-12-29 12:22 KST), same shape as the 2026-11-30 Codex budget mode:
+# Owner order 2026-12-30 22:50 KST: astra replaced by DeepSeek again, so the DeepSeek settings (3 h / 4 workers /
+# no daily cap) are back. History: temporary Codex budget (owner order 2026-12-29 12:22 KST), same shape as the 2026-11-30 Codex budget mode:
 # 1 h / 2 workers / 60 calls per KST day across the 11:00 and 18:00 runs. DeepSeek/Qwen settings before this
 # were 3 h / 4 workers / no daily cap; restore them when switching back (see docs/qwen_handoff.md).
-DEFAULT_TIME_BUDGET_SECONDS = 60 * 60
-DEFAULT_WORKERS = 2
-DEFAULT_DAILY_LLM_CALLS = 60
+DEFAULT_TIME_BUDGET_SECONDS = 3 * 60 * 60
+DEFAULT_WORKERS = 4
+DEFAULT_DAILY_LLM_CALLS = None
 DEFAULT_LOCK_WAIT_SECONDS = 30 * 60
 _BUDGET_LOCK = threading.Lock()
 
