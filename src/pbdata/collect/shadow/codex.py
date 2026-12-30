@@ -29,7 +29,7 @@ from .common import Stop
 
 CODEX_BIN = Path(os.environ.get("PB_SHADOW_CODEX_BIN", "/home/box/.local/bin/codex"))
 CODEX_MODEL = "gpt-6.3-astra"
-CODEX_EFFORT = "xhigh"
+CODEX_EFFORT = "medium"  # owner order 2026-12-30 11:02 KST (was xhigh)
 CODEX_MODELS = (CODEX_MODEL,)
 # xhigh reasoning is slower than the earlier effort-high runs (300 s); allow 15 minutes.
 CODEX_TIMEOUT_SECONDS = 900

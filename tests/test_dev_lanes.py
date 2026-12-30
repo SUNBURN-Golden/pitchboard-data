@@ -39,7 +39,7 @@ class DevLanes(unittest.TestCase):
         # Switch-back paths stay available.
         self.assertIn("deepseek)", text)
         self.assertIn("glm)", text)
-        self.assertIn("gpt-6.3-astra" if "gpt-6.3-astra" in text else 'model_reasoning_effort='"xhigh"'', text)
+        self.assertIn("gpt-6.3-astra" if "gpt-6.3-astra" in text else 'model_reasoning_effort='"medium"'', text)
         self.assertIn("qwen env missing", text)
         self.assertIn("/workspace/qwen_env.sh", text)
         self.assertIn("token_plan_key", text)
@@ -64,7 +64,7 @@ class DevLanes(unittest.TestCase):
             self.assertIn("ZAI_CODING_PLAN_API_KEY/ZAI_API_KEY not set", log_text)
             self.assertIn("rc=77", log_text)
 
-    def test_codex_runner_uses_astra_xhigh_without_api_secrets(self):
+    def test_codex_runner_uses_astra_medium_without_api_secrets(self):
         with tempfile.TemporaryDirectory() as td:
             lanes_path = os.path.join(td, "lanes.json")
             log_path = os.path.join(td, "stage.log")
@@ -84,7 +84,7 @@ class DevLanes(unittest.TestCase):
             log_text = open(log_path).read()
             self.assertEqual(0, res.returncode, log_text)
             self.assertIn("-m gpt-6.3-astra", log_text)
-            self.assertIn("xhigh", log_text)
+            self.assertIn('model_reasoning_effort="medium"', log_text)
             self.assertNotIn("LEAK", log_text)
             self.assertIn("OK via " + CODEX, log_text)
 
