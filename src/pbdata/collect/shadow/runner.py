@@ -354,6 +354,12 @@ class ShadowRunner:
                         except Exception:
                             record["outcome"] = "provider_error"
                             record["provider"] = "qwen"
+                    # A failed fallback after a DeepSeek balance outage must not turn into a
+                    # continuable provider_error: every later target would hit the same empty
+                    # balance, so keep the terminal balance code and let the batch stop.
+                    if (record["outcome"] in ("provider_error", "provider_http_error")
+                            and record["fallback_from"] in (UNAVAILABLE_CODES | {"deepseek_unavailable"})):
+                        record["outcome"] = "provider_insufficient_balance"
                 # Repair runs strictly after the fallback block, so a provider_error
                 # outcome here can never re-trigger the fallback.
                 if repair is not None:
