@@ -60,6 +60,35 @@ class QwenWhenDeepSeekBlockedTests(Harness):
         self.assertEqual(result["fallback_from"], "provider_insufficient_balance")
         self.assertEqual([c["provider"] for c in result["calls"]], ["deepseek", "qwen"])
 
+    def test_dead_fallback_after_402_keeps_terminal_balance_code(self):
+        # 2026-12-31 batch: DeepSeek 402, Qwen fallback failed, and the generic
+        # provider_error let the batch burn 97 targets. It must stop instead.
+        from pbdata.collect.shadow import batch
+
+        def deepseek(*_):
+            raise Stop("provider_insufficient_balance")
+
+        def dead_qwen(*_):
+            raise RuntimeError("qwen down")
+        result = self.run_blocked(transport=deepseek, deepseek_available=lambda key: True,
+                                  fallback_transport=dead_qwen)
+        self.assertEqual(result["outcome"], "provider_insufficient_balance")
+        self.assertEqual(result["fallback_from"], "provider_insufficient_balance")
+        self.assertTrue(batch.terminal(result))
+
+    def test_dead_fallback_while_unavailable_is_terminal(self):
+        from pbdata.collect.shadow import batch
+
+        def deepseek(*_):
+            raise AssertionError("DeepSeek must not be called while unavailable")
+
+        def dead_qwen(*_):
+            raise RuntimeError("qwen down")
+        result = self.run_blocked(transport=deepseek, deepseek_available=lambda key: False,
+                                  fallback_transport=dead_qwen)
+        self.assertEqual(result["outcome"], "provider_insufficient_balance")
+        self.assertTrue(batch.terminal(result))
+
     def test_available_deepseek_never_calls_qwen(self):
         qwen = Mock(side_effect=AssertionError("qwen"))
         result = self.run_blocked(fallback_transport=qwen, deepseek_available=lambda key: True)
