@@ -211,13 +211,41 @@ def _same_site(a: str, b: str) -> bool:
     return registered_domain(urlparse(a).netloc.lower()) == registered_domain(urlparse(b).netloc.lower())
 
 
+# 2027-01-01: Korean public arts-funding boards list their calls as cards whose detail link leaves the site.
+# ARKO's 문예진흥기금 공모 board (arko.or.kr/board/list/4013) links every call (e.g. 2027 공연예술창작산실(대본공모),
+# 신청기간 2027-01-05 ~ 2027-01-28) only to ARKO's own grant platform artnuri.or.kr, so the same-site rule dropped
+# all of them and Korean open calls stayed 0. A detail link may leave the site only to a host listed here for the
+# page's registered domain, and only on the listed detail path. Robots.txt, blocks and permissions still apply to
+# the new host (net.Fetcher checks robots per origin); the fetched page belongs to the linking site's outlet.
+OFFSITE_DETAIL_HOSTS: Dict[str, Tuple[Tuple[str, "re.Pattern"], ...]] = {
+    "arko.or.kr": (("artnuri.or.kr", re.compile(r"^/crawler/info/view\.do$")),),   # ARKO-run grant notice platform
+}
+
+
+def offsite_detail_ok(href: str, page: str) -> bool:
+    """True when href is an allowlisted off-site call detail page for a page on another registered domain."""
+    h, pg = urlparse(href), urlparse(page)
+    if h.scheme not in ("http", "https"):
+        return False
+    hd, pd = registered_domain(h.netloc.lower()), registered_domain(pg.netloc.lower())
+    return hd != pd and any(hd == host and rx.search(h.path or "/") for host, rx in OFFSITE_DETAIL_HOSTS.get(pd, ()))
+
+
+def _offsite_detail_page(url: str, site) -> bool:
+    """A page fetched through an off-site detail link: its own links are not crawled (attachments only)."""
+    origin = site["origin"] or site["canonical_url"] or ""
+    d = registered_domain(urlparse(url).netloc.lower())
+    return bool(origin) and not _same_site(url, origin) and any(d == host for hosts in OFFSITE_DETAIL_HOSTS.values() for host, _ in hosts)
+
+
 def _follow(ctx: Ctx, r, site, site_id: str, url: str, depth: int, now: str, hop: int = 0) -> None:
     """Chain: list pagination, guidelines, document attachments, apply forms, SNS leads, entity follow-ups."""
     doc = r.doc
     n = 0
     seen_urls = {url}
     max_hops = ctx.limits.get("pagination_hops")
-    for nxt in doc.next_pages[:ctx.limits.get("pagination_links")]:
+    offsite_page = _offsite_detail_page(url, site)
+    for nxt in ([] if offsite_page else doc.next_pages[:ctx.limits.get("pagination_links")]):
         nxt = page_url(nxt)
         if nxt is not None and nxt not in seen_urls and _same_site(nxt, url) and (max_hops is None or hop < max_hops):
             scheduler.enqueue(ctx.infra, "fetch_page", "backfill", {"url": nxt, "site_source_id": site_id, "depth": depth, "via": "pagination", "hop": hop + 1},
@@ -242,7 +270,8 @@ def _follow(ctx: Ctx, r, site, site_id: str, url: str, depth: int, now: str, hop
                               "fetch|%s|%s" % (href, ctx.run_tag), scheduler.priority(novelty=0.8, quality=0.8, urgency=0.5, cost=0.4), now, depth=depth + 1)
             n += 1
             seen_urls.add(href)
-        elif pr >= 0.5 and _same_site(href, url) and not attachment and not re.search(r"/(20(0\d|1\d))/", href):
+        elif pr >= 0.5 and not offsite_page and (_same_site(href, url) or offsite_detail_ok(href, url)) and not attachment \
+                and not re.search(r"/(20(0\d|1\d))/", href):
             scheduler.enqueue(ctx.infra, "fetch_page", "backfill", {"url": href, "site_source_id": site_id, "depth": depth + 1, "via": "link"},
                               "fetch|%s|%s" % (href, ctx.run_tag), scheduler.priority(novelty=0.7, quality=min(1, pr), cost=0.3), now, depth=depth + 1)
             n += 1

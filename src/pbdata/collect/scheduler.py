@@ -215,7 +215,8 @@ def collapse_duplicates(infra: sqlite3.Connection, now: str) -> int:
 # later, while every later copy of the job was collapsed into it. A board detail page that has never been fetched is
 # the one place a new call is announced, so it is lifted above the backfill backlog (below live-call refreshes).
 BOARD_DETAIL_RE = re.compile(
-    r"boardView\.do|/board/view/|[?&]mode=view(?:&|$)|[?&]act=view(?:&|$)|/community/notice/\d+", re.I)
+    r"boardView\.do|/board/view/|[?&]mode=view(?:&|$)|[?&]act=view(?:&|$)|/community/notice/\d+|"
+    r"artnuri\.or\.kr/crawler/info/view\.do", re.I)   # 2027-01-01: ARKO call details (collector.OFFSITE_DETAIL_HOSTS)
 BOARD_DETAIL_FIRST_FETCH_PRIORITY = 0.5
 
 
